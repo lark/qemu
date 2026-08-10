@@ -539,7 +539,7 @@ static bool trans_POP(DisasContext *ctx, arg_POP *a)
     return true;
 }
 
-static bool do_seq_sne(DisasContext *ctx, const arg_decode_ext_octeon1 *a,
+static bool do_seq_sne(DisasContext *ctx, const arg_decode_ext_octeon2 *a,
                        TCGCond cond)
 {
     TCGv_i64 t0, t1;
@@ -585,6 +585,28 @@ static bool trans_SEQI(DisasContext *ctx, arg_SEQI *a)
 static bool trans_SNEI(DisasContext *ctx, arg_SNEI *a)
 {
     return do_seqi_snei(ctx, a, TCG_COND_NE);
+}
+
+static bool trans_ZCBT(DisasContext *ctx, arg_ZCBT *a)
+{
+    TCGv addr = tcg_temp_new();
+
+    gen_load_gpr(addr, a->rs);
+
+    /*
+     * zcbt (zero cache block touch) allocates and zeroes the 128-byte
+     * Octeon L2 cache line containing the address in rs.  clear_page()
+     * generates a stream of these to zero whole pages, so they must be
+     * observable: QEMU has no cache model, so zero the line in memory.
+     */
+    tcg_gen_andi_tl(addr, addr, -128);
+    for (int i = 0; i < 16; i++) {
+        tcg_gen_qemu_st_i64(tcg_constant_i64(0), addr, ctx->mem_idx,
+                            mo_endian(ctx) | MO_UQ |
+                            ctx->default_tcg_memop_mask);
+        tcg_gen_addi_tl(addr, addr, 8);
+    }
+    return true;
 }
 
 static bool trans_lx(DisasContext *ctx, arg_lx *a, MemOp mop)

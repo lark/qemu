@@ -126,3 +126,9 @@ config LOONGARCH_EXTIOI
 
 config LOONGARCH_DINTC
     bool
+
+config ATH79_MISC_INTC
+    bool
+
+config RTL8198D_ICTL
+    bool

@@ -151,6 +151,9 @@ endif
 if have_system
   tests += {
     'ptimer-test': ['ptimer-test-stubs.c', meson.project_source_root() / 'hw/core/ptimer.c'],
+    'test-ath79-hybrid': [
+      meson.project_source_root() / 'hw/net/switch_core.c'
+    ],
     'test-iov': [],
     'test-opts-visitor': [testqapi],
     'test-xs-node': [qom],

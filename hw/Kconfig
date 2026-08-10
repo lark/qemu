@@ -1,6 +1,7 @@
 # devices Kconfig
 source 9pfs/Kconfig
 source acpi/Kconfig
+source arbator/Kconfig
 source adc/Kconfig
 source audio/Kconfig
 source block/Kconfig

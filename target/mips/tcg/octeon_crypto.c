@@ -52,22 +52,6 @@ static void octeon_llm_write(MIPSOcteonCryptoState *crypto, unsigned int set,
     }
 }
 
-static uint32_t octeon_crc_reflect32_by_byte(uint32_t v)
-{
-    return bswap32(revbit32(v));
-}
-
-static uint32_t octeon_crc_state_reflect(const MIPSOcteonCryptoState *crypto)
-{
-    return octeon_crc_reflect32_by_byte(crypto->crc_iv);
-}
-
-static void octeon_crc_set_state_reflect(MIPSOcteonCryptoState *crypto,
-                                         uint32_t state)
-{
-    crypto->crc_iv = octeon_crc_reflect32_by_byte(state);
-}
-
 static void octeon_crc_update_normal(MIPSOcteonCryptoState *crypto,
                                      uint64_t value, unsigned int bytes)
 {
@@ -93,8 +77,14 @@ static void octeon_crc_update_normal(MIPSOcteonCryptoState *crypto,
 static void octeon_crc_update_reflect(MIPSOcteonCryptoState *crypto,
                                       uint64_t value, unsigned int bytes)
 {
-    uint32_t crc = octeon_crc_state_reflect(crypto);
-    uint32_t poly = bswap32(crypto->crc_poly);
+    uint32_t crc = crypto->crc_iv;
+    /*
+     * crc_iv holds the running standard reflected-CRC state directly
+     * (init 0xffffffff).  crc_poly holds the raw normal-order polynomial
+     * (e.g. 0x04C11DB7 written via CVM_MT_CRC_POLYNOMIAL=0x4200); in reflect
+     * mode the shift uses the bit-reversed polynomial (0xEDB88320).
+     */
+    uint32_t poly = revbit32(crypto->crc_poly);
 
     for (unsigned int i = 0; i < bytes; i++) {
         uint8_t byte = value >> ((bytes - 1 - i) * 8);
@@ -109,7 +99,7 @@ static void octeon_crc_update_reflect(MIPSOcteonCryptoState *crypto,
         }
     }
 
-    octeon_crc_set_state_reflect(crypto, crc);
+    crypto->crc_iv = crc;
 }
 
 static void octeon_gfm_mul(const uint64_t x[2], const uint64_t y[2],
@@ -2124,7 +2114,11 @@ void HELPER(octeon_cp2_mt_hsh_startsha512)(CPUMIPSState *env, uint64_t value)
 
 uint64_t HELPER(octeon_cp2_mf_crc_iv_reflect)(CPUMIPSState *env)
 {
-    return octeon_crc_reflect32_by_byte(env->octeon_crypto.crc_iv);
+    /*
+     * crc_iv holds the running reflected-CRC state directly.  The final
+     * xorout 0xFFFFFFFF is applied by the consumer (the loader does `nor`).
+     */
+    return env->octeon_crypto.crc_iv;
 }
 
 static void octeon_gfm_xormul1_common(MIPSOcteonCryptoState *crypto,
@@ -2164,15 +2158,20 @@ void HELPER(octeon_cp2_mt_sha3_startop)(CPUMIPSState *env)
 void HELPER(octeon_cp2_mt_crc_write_iv_reflect)(CPUMIPSState *env,
                                                uint64_t value)
 {
-    env->octeon_crypto.crc_iv =
-        octeon_crc_reflect32_by_byte((uint32_t)value);
+    /*
+     * The consumer (loader) byte-swaps the init value (wsbh+ror= bswap32)
+     * before writing; bswap32 here cancels it so crc_iv lands on the raw
+     * standard reflected-CRC state (init 0xffffffff).
+     */
+    env->octeon_crypto.crc_iv = bswap32((uint32_t)value);
 }
 
 void HELPER(octeon_cp2_mt_crc_write_polynomial_reflect)(CPUMIPSState *env,
                                                        uint64_t value)
 {
-    env->octeon_crypto.crc_poly =
-        octeon_crc_reflect32_by_byte((uint32_t)value);
+    /* Store the raw standard polynomial; reflect mode derives 0xEDB88320
+     * internally via revbit32() in octeon_crc_update_reflect(). */
+    env->octeon_crypto.crc_poly = (uint32_t)value;
 }
 
 void HELPER(octeon_cp2_mt_crc_write_byte)(CPUMIPSState *env, uint64_t value)

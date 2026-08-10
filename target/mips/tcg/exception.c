@@ -19,6 +19,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "system/physmem.h"
 #include "qemu/log.h"
 #include "qemu/cutils.h"
 #include "cpu.h"

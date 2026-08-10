@@ -374,6 +374,12 @@ target_ulong HELPER(mfc0_count)(CPUMIPSState *env)
     return (int32_t)cpu_mips_get_count(env);
 }
 
+target_ulong HELPER(mfc0_cvmcount)(CPUMIPSState *env)
+{
+    /* Octeon 64-bit CvmCount (CP0 reg 9 sel 6). */
+    return cpu_mips_get_cvmcount(env);
+}
+
 target_ulong HELPER(mftc0_entryhi)(CPUMIPSState *env)
 {
     int other_tc = env->CP0_VPEControl & (0xff << CP0VPECo_TargTC);
@@ -1070,6 +1076,12 @@ void HELPER(mtc0_hwrena)(CPUMIPSState *env, target_ulong arg1)
 void HELPER(mtc0_count)(CPUMIPSState *env, target_ulong arg1)
 {
     cpu_mips_store_count(env, arg1);
+}
+
+void HELPER(mtc0_cvmcount)(CPUMIPSState *env, target_ulong arg1)
+{
+    /* Octeon 64-bit CvmCount (CP0 reg 9 sel 6). */
+    cpu_mips_store_cvmcount(env, arg1);
 }
 
 void HELPER(mtc0_entryhi)(CPUMIPSState *env, target_ulong arg1)

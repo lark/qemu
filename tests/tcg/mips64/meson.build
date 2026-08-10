@@ -4,7 +4,7 @@ tests += tcg_tests['multiarch-linux-user']['tests']
 
 tests += {
   '../mips64/octeon-insns.c': {
-    'qemu_args': ['-cpu', 'Octeon68XX'],
+    'qemu_args': ['-cpu', 'Octeon71XX'],
     'protocol': 'tap',
   },
 }

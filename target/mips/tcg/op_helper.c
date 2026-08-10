@@ -19,6 +19,8 @@
  */
 
 #include "qemu/osdep.h"
+#include "accel/tcg/cpu-loop.h"
+#include "accel/tcg/cpu-ldst.h"
 #include "cpu.h"
 #include "internal.h"
 #include "exec/helper-proto.h"
@@ -272,6 +274,16 @@ target_ulong HELPER(rdhwr_cvmcount)(CPUMIPSState *env)
 #endif
 }
 
+target_ulong HELPER(rdhwr_cvmcount30)(CPUMIPSState *env)
+{
+    check_hwrena(env, 30, GETPC());
+#ifdef CONFIG_USER_ONLY
+    return cpu_get_host_ticks();
+#else
+    return cpu_mips_get_cvmcount(env);
+#endif
+}
+
 void HELPER(pmon)(CPUMIPSState *env, int function)
 {
     function /= 2;
@@ -324,20 +336,120 @@ void mips_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
     CPUMIPSState *env = cpu_env(cs);
     int error_code = 0;
     int excp;
+    vaddr pc;
+    uint32_t insn, opcode, rt_reg;
+    int is_store, mem_size, i;
+    uint64_t rt_val, value = 0;
+    bool be = TARGET_BIG_ENDIAN;
 
     if (!(env->hflags & MIPS_HFLAG_DM)) {
         env->CP0_BadVAddr = addr;
     }
 
-    if (access_type == MMU_DATA_STORE) {
-        excp = EXCP_AdES;
-    } else {
+    if (access_type == MMU_INST_FETCH) {
         excp = EXCP_AdEL;
-        if (access_type == MMU_INST_FETCH) {
-            error_code |= EXCP_INST_NOTAVAIL;
+        error_code |= EXCP_INST_NOTAVAIL;
+        goto raise_excp;
+    }
+
+    /* Octeon performs unaligned loads and stores in hardware. */
+    if (!(env->insn_flags & INSN_OCTEON)) {
+        excp = (access_type == MMU_DATA_STORE) ? EXCP_AdES : EXCP_AdEL;
+        goto raise_excp;
+    }
+
+    cpu_restore_state(cs, retaddr);
+    pc = env->active_tc.PC;
+    insn = cpu_ldl_mmu(env, pc,
+                       make_memop_idx(MO_TEUL, mmu_idx), retaddr);
+    opcode = insn >> 26;
+    rt_reg = (insn >> 16) & 0x1f;
+    is_store = (access_type == MMU_DATA_STORE);
+
+    switch (opcode) {
+    case 0x28: /* sb */
+        mem_size = is_store ? 1 : 0;
+        break;
+    case 0x29: /* sh */
+        mem_size = is_store ? 2 : 0;
+        break;
+    case 0x2b: /* sw */
+        mem_size = is_store ? 4 : 0;
+        break;
+    case 0x3f: /* sd */
+        mem_size = is_store ? 8 : 0;
+        break;
+    case 0x20: /* lb */
+    case 0x24: /* lbu */
+        mem_size = is_store ? 0 : 1;
+        break;
+    case 0x21: /* lh */
+    case 0x25: /* lhu */
+        mem_size = is_store ? 0 : 2;
+        break;
+    case 0x23: /* lw */
+    case 0x27: /* lwu */
+        mem_size = is_store ? 0 : 4;
+        break;
+    case 0x37: /* ld */
+        mem_size = is_store ? 0 : 8;
+        break;
+    default:
+        mem_size = 0;
+        break;
+    }
+
+    if (mem_size == 0) {
+        excp = is_store ? EXCP_AdES : EXCP_AdEL;
+        goto raise_excp;
+    }
+
+    rt_val = env->active_tc.gpr[rt_reg];
+    for (i = 0; i < mem_size; i++) {
+        vaddr va = addr + i;
+        unsigned int shift = be ? (mem_size - 1 - i) : i;
+
+        if (is_store) {
+            uint8_t byte = (rt_val >> (8 * shift)) & 0xff;
+
+            cpu_stb_mmuidx_ra(env, va, byte, mmu_idx, retaddr);
+        } else {
+            uint8_t byte = cpu_ldub_mmuidx_ra(env, va, mmu_idx, retaddr);
+
+            value |= (uint64_t)byte << (8 * shift);
         }
     }
 
+    if (!is_store) {
+        switch (opcode) {
+        case 0x20: /* lb */
+            value = (int64_t)(int8_t)value;
+            break;
+        case 0x21: /* lh */
+            value = (int64_t)(int16_t)value;
+            break;
+        case 0x23: /* lw */
+            value = (int64_t)(int32_t)value;
+            break;
+        }
+        env->active_tc.gpr[rt_reg] = value;
+    }
+
+    /* Skip the emulated instruction, honoring a pending branch delay slot. */
+    if (env->hflags & MIPS_HFLAG_BMASK) {
+        if (env->hflags & (MIPS_HFLAG_B | MIPS_HFLAG_BR)) {
+            env->active_tc.PC = env->btarget;
+        } else {
+            env->active_tc.PC = env->bcond ? env->btarget : pc + 4;
+        }
+    } else {
+        env->active_tc.PC = pc + 4;
+    }
+    env->hflags &= ~MIPS_HFLAG_BMASK;
+    cs->exception_index = -1;
+    cpu_loop_exit(cs);
+
+raise_excp:
     do_raise_exception_err(env, excp, error_code, retaddr);
 }
 

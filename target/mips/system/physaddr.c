@@ -163,7 +163,6 @@ int get_physical_address(const CPUMIPSState *env, hwaddr *physical,
     } else if (address < 0xC000000000000000ULL) {
         /* xkphys */
         if ((address & 0x07FFFFFFFFFFFFFFULL) <= env->PAMask) {
-            /* KX/SX/UX bit to check for each xkphys EVA access mode */
             static const uint8_t am_ksux[8] = {
                 [CP0SC_AM_UK]    = (1u << CP0St_KX),
                 [CP0SC_AM_MK]    = (1u << CP0St_KX),
@@ -180,8 +179,10 @@ int get_physical_address(const CPUMIPSState *env, hwaddr *physical,
             if (xr & (1 << ((address >> 59) & 0x7))) {
                 am = (env->CP0_SegCtl1 & CP0SC1_XAM_MASK) >> CP0SC1_XAM;
             }
-            /* Does CP0_Status.KX/SX/UX permit the access mode (am) */
-            if (env->CP0_Status & am_ksux[am]) {
+            /* Does CP0_Status.KX/SX/UX permit the access mode (am)?
+             * Octeon permits kernel xkphys accesses regardless of KX/SX/UX. */
+            if (((env->insn_flags & INSN_OCTEON) && kernel_mode) ||
+                (env->CP0_Status & am_ksux[am])) {
                 ret = get_seg_physical_address(env, physical, prot,
                                                real_address, access_type,
                                                mmu_idx, am, false, env->PAMask,
@@ -193,7 +194,7 @@ int get_physical_address(const CPUMIPSState *env, hwaddr *physical,
             ret = TLBRET_BADADDR;
         }
     } else if (address < 0xFFFFFFFF80000000ULL) {
-        /* xkseg */
+        /* xkseg is TLB-mapped */
         if (kernel_mode && KX &&
             address <= (0xFFFFFFFF7FFFFFFFULL & env->SEGMask)) {
             ret = env->tlb->map_address(env, physical, prot,
@@ -214,9 +215,22 @@ int get_physical_address(const CPUMIPSState *env, hwaddr *physical,
                                           env->CP0_SegCtl1, 0x1FFFFFFF);
     } else if (address < KSEG3_BASE) {
         /* sseg (kseg2) */
-        ret = get_segctl_physical_address(env, physical, prot, real_address,
-                                          access_type, mmu_idx,
-                                          env->CP0_SegCtl0 >> 16, 0x1FFFFFFF);
+        if (env->insn_flags & INSN_OCTEON) {
+            /*
+             * Octeon kseg2 execution window: 0xffffffffc0000000 and
+             * 0xffffffffc1000000 both alias the L2-as-RAM window at
+             * physical 0x01000000.  The window is not representable via the
+             * SegCtl PA field, whose granularity is 512 MiB.
+             */
+            *physical = 0x01000000ULL | (real_address & 0xFFFFFFULL);
+            *prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
+            ret = TLBRET_MATCH;
+        } else {
+            ret = get_segctl_physical_address(env, physical, prot, real_address,
+                                              access_type, mmu_idx,
+                                              env->CP0_SegCtl0 >> 16,
+                                              0x1FFFFFFF);
+        }
     } else {
         /*
          * kseg3

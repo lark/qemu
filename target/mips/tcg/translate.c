@@ -28,6 +28,7 @@
 #include "exec/helper-proto.h"
 #include "exec/translation-block.h"
 #include "exec/target_page.h"
+
 #include "semihosting/semihost.h"
 #include "trace.h"
 #include "fpu_helper.h"
@@ -4411,6 +4412,9 @@ static void gen_compute_branch(DisasContext *ctx, uint32_t opc,
     int bcond_compute = 0;
     TCGv t0 = tcg_temp_new();
     TCGv t1 = tcg_temp_new();
+    /* Local holder for the branch condition, before it is routed to the
+     * shared global bcond. */
+    TCGv c = tcg_temp_new();
 
     if (ctx->hflags & MIPS_HFLAG_BMASK) {
 #ifdef MIPS_DEBUG_DISAS
@@ -4510,7 +4514,18 @@ static void gen_compute_branch(DisasContext *ctx, uint32_t opc,
             /* Always take */
             ctx->hflags |= MIPS_HFLAG_B;
             break;
-        case OPC_BGEZAL:  /* 0 >= 0          */
+        case OPC_BGEZAL:  /* 0 >= 0  == `bal` (PIC call, rs==0): always take+link */
+            /*
+             * [bt-bal 2026-09-12] Octeon firmware's dominant subroutine-call
+             * primitive is `bal` (= BGEZAL r0).  These were NOT captured by the
+             * first boottrace instrumentation (it only handled J/JAL/JR/JALR), so
+             * indirect JALR-style subroutines like c0005028 had no visible CALL
+             * edge and appeared "caller-less".  Emit a direct CALL edge here (taken
+             * unconditionally).  Only OPC_BGEZAL (plain bal), not BGEZALL.
+             */
+            blink = 31;
+            ctx->hflags |= MIPS_HFLAG_B;
+            break;
         case OPC_BGEZALL: /* 0 >= 0 likely   */
             /* Always take and link */
             blink = 31;
@@ -4566,67 +4581,74 @@ static void gen_compute_branch(DisasContext *ctx, uint32_t opc,
     } else {
         switch (opc) {
         case OPC_BEQ:
-            tcg_gen_setcond_tl(TCG_COND_EQ, bcond, t0, t1);
+            tcg_gen_setcond_tl(TCG_COND_EQ, c, t0, t1);
             goto not_likely;
         case OPC_BEQL:
-            tcg_gen_setcond_tl(TCG_COND_EQ, bcond, t0, t1);
+            tcg_gen_setcond_tl(TCG_COND_EQ, c, t0, t1);
             goto likely;
         case OPC_BNE:
-            tcg_gen_setcond_tl(TCG_COND_NE, bcond, t0, t1);
+            tcg_gen_setcond_tl(TCG_COND_NE, c, t0, t1);
             goto not_likely;
         case OPC_BNEL:
-            tcg_gen_setcond_tl(TCG_COND_NE, bcond, t0, t1);
+            tcg_gen_setcond_tl(TCG_COND_NE, c, t0, t1);
             goto likely;
         case OPC_BGEZ:
-            tcg_gen_setcondi_tl(TCG_COND_GE, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_GE, c, t0, 0);
             goto not_likely;
         case OPC_BGEZL:
-            tcg_gen_setcondi_tl(TCG_COND_GE, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_GE, c, t0, 0);
             goto likely;
         case OPC_BGEZAL:
-            tcg_gen_setcondi_tl(TCG_COND_GE, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_GE, c, t0, 0);
             blink = 31;
             goto not_likely;
         case OPC_BGEZALL:
-            tcg_gen_setcondi_tl(TCG_COND_GE, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_GE, c, t0, 0);
             blink = 31;
             goto likely;
         case OPC_BGTZ:
-            tcg_gen_setcondi_tl(TCG_COND_GT, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_GT, c, t0, 0);
             goto not_likely;
         case OPC_BGTZL:
-            tcg_gen_setcondi_tl(TCG_COND_GT, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_GT, c, t0, 0);
             goto likely;
         case OPC_BLEZ:
-            tcg_gen_setcondi_tl(TCG_COND_LE, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_LE, c, t0, 0);
             goto not_likely;
         case OPC_BLEZL:
-            tcg_gen_setcondi_tl(TCG_COND_LE, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_LE, c, t0, 0);
             goto likely;
         case OPC_BLTZ:
-            tcg_gen_setcondi_tl(TCG_COND_LT, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_LT, c, t0, 0);
             goto not_likely;
         case OPC_BLTZL:
-            tcg_gen_setcondi_tl(TCG_COND_LT, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_LT, c, t0, 0);
             goto likely;
         case OPC_BPOSGE32:
-            tcg_gen_setcondi_tl(TCG_COND_GE, bcond, t0, 32);
+            tcg_gen_setcondi_tl(TCG_COND_GE, c, t0, 32);
             goto not_likely;
 #if defined(TARGET_MIPS64)
         case OPC_BPOSGE64:
-            tcg_gen_setcondi_tl(TCG_COND_GE, bcond, t0, 64);
+            tcg_gen_setcondi_tl(TCG_COND_GE, c, t0, 64);
             goto not_likely;
 #endif
         case OPC_BLTZAL:
-            tcg_gen_setcondi_tl(TCG_COND_LT, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_LT, c, t0, 0);
             blink = 31;
         not_likely:
+            /* BC (conditional) branch: route condition to the shared global
+             * bcond, consumed by gen_branch(). */
+            tcg_gen_mov_tl(bcond, c);
             ctx->hflags |= MIPS_HFLAG_BC;
             break;
         case OPC_BLTZALL:
-            tcg_gen_setcondi_tl(TCG_COND_LT, bcond, t0, 0);
+            tcg_gen_setcondi_tl(TCG_COND_LT, c, t0, 0);
             blink = 31;
         likely:
+            /* branch-likely (stock QEMU): hold the condition in the shared
+             * global bcond, consumed by the "Handle blikely not taken case"
+             * guard block at the delay-slot decode in decode_opc(). */
+            tcg_gen_mov_tl(bcond, c);
             ctx->hflags |= MIPS_HFLAG_BL;
             break;
         default:
@@ -5482,6 +5504,25 @@ static void gen_mfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
             ctx->base.is_jmp = DISAS_EXIT;
             register_name = "Count";
             break;
+        #if defined(TARGET_MIPS64)
+        case CP0_REG09__CVMCOUNT:
+            /* Octeon 64-bit CvmCount; reads the free-running eclock counter
+             * (cp0_timer.c).  Same IO/TB-breaking treatment as Count so the
+             * value is fresh and timer interrupts can be taken. */
+            if (!(ctx->insn_flags & INSN_OCTEON)) {
+                goto cp0_unimplemented;
+            }
+            translator_io_start(&ctx->base);
+            gen_helper_mfc0_cvmcount(arg, tcg_env);
+            gen_save_pc(ctx->base.pc_next + 4);
+            ctx->base.is_jmp = DISAS_EXIT;
+            register_name = "CvmCount";
+            break;
+        case 7: /* Octeon CvmCtl (reg 9 sel 7): boot stub ORs bits 13:12 */
+            gen_mfc0_load64(arg, offsetof(CPUMIPSState, CP0_CvmCtl));
+            register_name = "CvmCtl";
+            break;
+#endif /* TARGET_MIPS64 */
         default:
             goto cp0_unimplemented;
         }
@@ -5503,7 +5544,12 @@ static void gen_mfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
             gen_mfc0_load32(arg, offsetof(CPUMIPSState, CP0_Compare));
             register_name = "Compare";
             break;
-        /* 6,7 are implementation dependent */
+        /* 7 is implementation dependent: Octeon CvmMemCtl */
+        case 7:
+            gen_mfc0_load64(arg, offsetof(CPUMIPSState, CP0_CvmMemCtl));
+            register_name = "CvmMemCtl";
+            break;
+        /* 6 is implementation dependent */
         default:
             goto cp0_unimplemented;
         }
@@ -5800,7 +5846,8 @@ static void gen_mfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
     case CP0_REGISTER_27:
         switch (sel) {
         case CP0_REG27__CACHERR:
-            tcg_gen_movi_tl(arg, 0); /* unimplemented */
+            /* read the model-provided 64-bit CacheErr status (Octeon post-BIST) */
+            gen_mfc0_load64(arg, offsetof(CPUMIPSState, CP0_CacheErr));
             register_name = "CacheErr";
             break;
         default:
@@ -6198,6 +6245,22 @@ static void gen_mtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
             gen_helper_mtc0_count(tcg_env, arg);
             register_name = "Count";
             break;
+        case CP0_REG09__CVMCOUNT:
+#if defined(TARGET_MIPS64)
+            /* Octeon 64-bit CvmCount: records the written base so
+             * subsequent reads count up from it (cp0_timer.c). */
+            if (!(ctx->insn_flags & INSN_OCTEON)) {
+                goto cp0_unimplemented;
+            }
+            gen_helper_mtc0_cvmcount(tcg_env, arg);
+            register_name = "CvmCount";
+            break;
+        case 7: /* Octeon CvmCtl (reg 9 sel 7): boot stub ORs bits 13:12 */
+            tcg_gen_st_tl(arg, tcg_env,
+                          offsetof(CPUMIPSState, CP0_CvmCtl));
+            register_name = "CvmCtl";
+            break;
+#endif /* TARGET_MIPS64 */
         default:
             goto cp0_unimplemented;
         }
@@ -6218,7 +6281,13 @@ static void gen_mtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
             gen_helper_mtc0_compare(tcg_env, arg);
             register_name = "Compare";
             break;
-        /* 6,7 are implementation dependent */
+        /* 7 is implementation dependent: Octeon CvmMemCtl */
+        case 7:
+            tcg_gen_st_tl(arg, tcg_env,
+                          offsetof(CPUMIPSState, CP0_CvmMemCtl));
+            register_name = "CvmMemCtl";
+            break;
+        /* 6 is implementation dependent */
         default:
             goto cp0_unimplemented;
         }
@@ -6962,6 +7031,20 @@ static void gen_dmfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
             ctx->base.is_jmp = DISAS_EXIT;
             register_name = "Count";
             break;
+        case CP0_REG09__CVMCOUNT:
+            if (!(ctx->insn_flags & INSN_OCTEON)) {
+                goto cp0_unimplemented;
+            }
+            translator_io_start(&ctx->base);
+            gen_helper_mfc0_cvmcount(arg, tcg_env);
+            gen_save_pc(ctx->base.pc_next + 4);
+            ctx->base.is_jmp = DISAS_EXIT;
+            register_name = "CvmCount";
+            break;
+        case 7: /* Octeon CvmCtl (reg 9 sel 7): boot stub ORs bits 13:12 */
+            gen_mfc0_load64(arg, offsetof(CPUMIPSState, CP0_CvmCtl));
+            register_name = "CvmCtl";
+            break;
         default:
             goto cp0_unimplemented;
         }
@@ -6982,7 +7065,12 @@ static void gen_dmfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
             gen_mfc0_load32(arg, offsetof(CPUMIPSState, CP0_Compare));
             register_name = "Compare";
             break;
-        /* 6,7 are implementation dependent */
+        /* 7 is implementation dependent: Octeon CvmMemCtl */
+        case 7:
+            gen_mfc0_load64(arg, offsetof(CPUMIPSState, CP0_CvmMemCtl));
+            register_name = "CvmMemCtl";
+            break;
+        /* 6 is implementation dependent */
         default:
             goto cp0_unimplemented;
         }
@@ -7273,7 +7361,10 @@ static void gen_dmfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
         switch (sel) {
         /* ignored */
         case CP0_REG27__CACHERR:
-            tcg_gen_movi_tl(arg, 0); /* unimplemented */
+            /* 64-bit dmfc0 read: load the full CacheErr field.
+             * (gen_mfc0_load64() sign-extends the low 32 bits, which would
+             * truncate the model's board-internal bits [40:55].) */
+            tcg_gen_ld_tl(arg, tcg_env, offsetof(CPUMIPSState, CP0_CacheErr));
             register_name = "CacheErr";
             break;
         default:
@@ -7664,6 +7755,18 @@ static void gen_dmtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
             gen_helper_mtc0_count(tcg_env, arg);
             register_name = "Count";
             break;
+        case CP0_REG09__CVMCOUNT:
+            if (!(ctx->insn_flags & INSN_OCTEON)) {
+                goto cp0_unimplemented;
+            }
+            gen_helper_mtc0_cvmcount(tcg_env, arg);
+            register_name = "CvmCount";
+            break;
+        case 7: /* Octeon CvmCtl (reg 9 sel 7): boot stub ORs bits 13:12 */
+            tcg_gen_st_tl(arg, tcg_env,
+                          offsetof(CPUMIPSState, CP0_CvmCtl));
+            register_name = "CvmCtl";
+            break;
         default:
             goto cp0_unimplemented;
         }
@@ -7686,7 +7789,13 @@ static void gen_dmtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
             gen_helper_mtc0_compare(tcg_env, arg);
             register_name = "Compare";
             break;
-        /* 6,7 are implementation dependent */
+        /* 7 is implementation dependent: Octeon CvmMemCtl */
+        case 7:
+            tcg_gen_st_tl(arg, tcg_env,
+                          offsetof(CPUMIPSState, CP0_CvmMemCtl));
+            register_name = "CvmMemCtl";
+            break;
+        /* 6 is implementation dependent */
         default:
             goto cp0_unimplemented;
         }
@@ -10952,7 +11061,8 @@ void gen_rdhwr(DisasContext *ctx, int rt, int rd, int sel)
             gen_reserved_instruction(ctx);
             break;
         }
-        gen_helper_rdhwr_chord(t0, tcg_env);
+        /* Octeon firmware polls RDHWR $30 as a cycle-counter gate. */
+        gen_helper_rdhwr_cvmcount30(t0, tcg_env);
         gen_store_gpr(t0, rt);
         break;
     case 31:
@@ -11006,7 +11116,9 @@ static void gen_branch(DisasContext *ctx, int insn_bytes)
             gen_goto_tb(ctx, 0, ctx->btarget);
             break;
         case MIPS_HFLAG_BL:
-            /* blikely taken case */
+            /* Branch-likely: stock behavior — unconditional jump to btarget.
+             * The not-taken skip is already handled by the guard block at the
+             * delay-slot decode (see "Handle blikely not taken case"). */
             gen_goto_tb(ctx, 0, ctx->btarget);
             break;
         case MIPS_HFLAG_BC:
@@ -15072,10 +15184,10 @@ static void decode_opc(CPUMIPSState *env, DisasContext *ctx)
         return;
     }
 
+
     /* Handle blikely not taken case */
     if ((ctx->hflags & MIPS_HFLAG_BMASK_BASE) == MIPS_HFLAG_BL) {
         TCGLabel *l1 = gen_new_label();
-
         tcg_gen_brcondi_tl(TCG_COND_NE, bcond, 0, l1);
         tcg_gen_movi_i32(hflags, ctx->hflags & ~MIPS_HFLAG_BMASK);
         gen_goto_tb(ctx, 1, ctx->base.pc_next + 4);

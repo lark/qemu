@@ -46,6 +46,10 @@ system_ss.add(when: 'CONFIG_XILINX_ETHLITE', if_true: files('xilinx_ethlite.c'))
 system_ss.add(when: 'CONFIG_VIRTIO_NET', if_true: files('net_rx_pkt.c'))
 system_ss.add(when: 'CONFIG_VIRTIO_NET', if_true: files('virtio-net.c'))
 
+system_ss.add(when: 'CONFIG_ATH79_ETH', if_true: files('ath79_eth.c'))
+system_ss.add(when: 'CONFIG_ATH79_GMAC', if_true: files('ath79_gmac.c'))
+system_ss.add(when: 'CONFIG_SWITCH_CORE', if_true: files('switch_core.c'))
+
 if have_vhost_net
   system_ss.add(when: 'CONFIG_VIRTIO_NET', if_true: files('vhost_net.c'))
 endif

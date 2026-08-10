@@ -1,0 +1,5 @@
+# Arbator platform framework (architecture-agnostic).
+# Selected by per-arch machine configs (e.g. ARBATOR_MIPS).
+config ARBATOR
+    bool
+

@@ -109,6 +109,45 @@ void cpu_mips_store_compare(CPUMIPSState *env, uint32_t value)
     qemu_irq_lower(env->irq[(env->CP0_IntCtl >> CP0IntCtl_IPTI) & 0x7]);
 }
 
+/*
+ * Octeon CvmCount (CP0 register 9 select 6): a 64-bit free-running counter
+ * that the kernel uses as its clocksource and for __udelay/__ndelay.
+ *
+ * The guest anchors this counter in octeon_init_cvmcount() as
+ *   V = (IPD_CLK_COUNT read) / 8
+ * i.e. it expects CvmCount to ramp at IO-clk / 8.  arbator_octeon serves the
+ * IO-clk counters (IPD/FPA) at OCTEON_IO_HZ = 800 MHz, so CvmCount must ramp
+ * at 800 MHz / 8 = 100 MHz.  If both are ramp frequencies in that exact ratio,
+ * every core ends up with base == 0 and all cores read identical values at any
+ * given wall-clock time, which keeps the shared kernel timekeeper (cycle_last)
+ * consistent across cores.  Ramping at the full 800 MHz instead leaves each
+ * core with a different non-zero base (because each core anchors at a
+ * different boot instant), so the global "now - cycle_last" delta wraps into a
+ * huge unsigned nsec that never converges in ktime_get_ts().
+ *
+ * Deliberately independent of the 32-bit CP0 Count (which the kernel syncs by
+ * writing CvmCount's low bits into Count during octeon_init_cvmcount()).
+ */
+#define OCTEON_CVMCOUNT_HZ 100000000ULL
+
+uint64_t cpu_mips_get_cvmcount(CPUMIPSState *env)
+{
+    uint64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    return env->CP0_CvmCount +
+           muldiv64(now_ns, OCTEON_CVMCOUNT_HZ, NANOSECONDS_PER_SECOND);
+}
+
+void cpu_mips_store_cvmcount(CPUMIPSState *env, uint64_t value)
+{
+    if (!env->timer) {
+        env->CP0_CvmCount = value;
+    } else {
+        uint64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        env->CP0_CvmCount = value -
+            muldiv64(now_ns, OCTEON_CVMCOUNT_HZ, NANOSECONDS_PER_SECOND);
+    }
+}
+
 void cpu_mips_start_count(CPUMIPSState *env)
 {
     cpu_mips_store_count(env, env->CP0_Count);

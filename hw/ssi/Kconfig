@@ -41,3 +41,15 @@ config ALLWINNER_A10_SPI
 config IMX_SPI
     bool
     select SSI
+
+config ATH79_SPI
+    bool
+    select SSI
+
+config RTL_OTTO_SPI
+    bool
+    select SSI
+
+config OCTEON_SPI
+    bool
+    select SSI

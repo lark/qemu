@@ -1,3 +1,6 @@
+config ATH79_GMAC
+    bool
+
 config DP8393X
     bool
 
@@ -162,3 +165,40 @@ config CAN_FLEXCAN
     bool
     depends on IMX_CCM
     select CAN_BUS
+
+config ATH79_ETH
+    bool
+    select SWITCH_CORE
+
+# Shared, platform-independent Ethernet switch forwarding core.  Used by the
+# Atheros integrated switches (ath79-eth) and the Realtek RTL9607C switch.
+config SWITCH_CORE
+    bool
+
+# Realtek RTL8686 / RTL8198D GMAC (CPU port of the integrated RTL9607C
+# switch).  Implements the RLE0787 register set and the DMA descriptor
+# rings used by the kernel's re8670 / re8686_rtl9607c driver.
+config RTL8686_GMAC
+    bool
+    select SWITCH_CORE
+
+# Realtek RTL9607C integrated switch core register/MIIM/I2C window.  Packet
+# forwarding is delegated to the shared SWITCH_CORE data plane.
+config RTL9607C_SWITCH
+    bool
+    select SWITCH_CORE
+    select I2C
+    select PT7C4337
+
+# Realtek RTL8370M 8-port 10/100/1000M Ethernet switch -- SMI indirect
+# register model.  Platform-agnostic: the platform MDIO layer routes phy
+# addr 0 transactions to rtl8370m_smi_write/read.
+config RTL8370M
+    bool
+
+# Octeon CN61xx GMX / PIP network CSR model.  Register windows for the
+# kernel cvm_oct / executive SGMII helpers: GMXX_PRTX_* block and GMX0.
+# Platform-agnostic: the platform MIO layer registers both windows via
+# octeon_eth_init().
+config OCTEON_ETH
+    bool

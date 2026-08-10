@@ -417,9 +417,25 @@ static void mips_cpu_reset_hold(Object *obj, ResetType type)
      * whether segmentation control is presented to the guest.
      */
     /* KSeg3 (seg0 0xE0000000..0xFFFFFFFF) */
-    env->CP0_SegCtl0 =   (CP0SC_AM_MK << CP0SC_AM);
+    if (env->insn_flags & INSN_OCTEON) {
+        /*
+         * Octeon firmware (U-Boot _start) installs its early boot stack
+         * at virtual 0xffffffffffff9xxx and clears 0xffffffffffff8000+
+         * (KSeg3) before DRAM init, expecting that region to be directly
+         * mapped to on-chip L2 scratch.  Default the segment to UK
+         * (unmapped, so phys = addr & 0x1FFFFFFF = L2 scratch window)
+         * instead of the generic TLB-mapped MK.
+         */
+        env->CP0_SegCtl0 = (CP0SC_AM_UK << CP0SC_AM);
+    } else {
+        env->CP0_SegCtl0 = (CP0SC_AM_MK << CP0SC_AM);
+    }
     /* KSeg2 (seg1 0xC0000000..0xDFFFFFFF) */
-    env->CP0_SegCtl0 |= ((CP0SC_AM_MSK << CP0SC_AM)) << 16;
+    if (env->insn_flags & INSN_OCTEON) {
+        env->CP0_SegCtl0 |= ((CP0SC_AM_UK << CP0SC_AM)) << 16;
+    } else {
+        env->CP0_SegCtl0 |= ((CP0SC_AM_MSK << CP0SC_AM)) << 16;
+    }
     /* KSeg1 (seg2 0xA0000000..0x9FFFFFFF) */
     env->CP0_SegCtl1 =   (0 << CP0SC_PA) | (CP0SC_AM_UK << CP0SC_AM) |
                          (2 << CP0SC_C);

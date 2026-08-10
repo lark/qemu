@@ -2,6 +2,12 @@ config APPLESMC
     bool
     depends on ISA_BUS
 
+config ATH79_SYSCTL
+    bool
+
+config RTL8198D_MC
+    bool
+
 config ARMSSE_CPUID
     bool
 

@@ -212,6 +212,7 @@ static const FlashPartInfo known_devices[] = {
     /* GigaDevice */
     { INFO("gd25q32",     0xc84016,      0,  64 << 10,  64, ER_4K) },
     { INFO("gd25q64",     0xc84017,      0,  64 << 10, 128, ER_4K) },
+    { INFO("gd25q127c",   0xc84018,      0,  64 << 10, 256, ER_4K) },
 
     /* Intel/Numonyx -- xxxs33b */
     { INFO("160s33b",     0x898911,      0,  64 << 10,  32, 0) },
@@ -380,6 +381,8 @@ static const FlashPartInfo known_devices[] = {
     { INFO("w25q80",      0xef5014,      0,  64 << 10,  16, ER_4K) },
     { INFO("w25q80bl",    0xef4014,      0,  64 << 10,  16, ER_4K),
       .sfdp_read = m25p80_sfdp_w25q80bl },
+    { INFO("w25q128",     0xef4018,      0,  64 << 10, 256, ER_4K),
+      .sfdp_read = m25p80_sfdp_w25q256 },
     { INFO("w25q256",     0xef4019,      0,  64 << 10, 512, ER_4K),
       .sfdp_read = m25p80_sfdp_w25q256 },
     { INFO("w25q512jv",   0xef4020,      0,  64 << 10, 1024, ER_4K),
@@ -391,6 +394,9 @@ static const FlashPartInfo known_devices[] = {
 
     /* Microchip */
     { INFO("25csm04",      0x29cc00,      0x100,  64 << 10,  8, 0) },
+
+    /* XMC */
+    { INFO("xm25qh128c",   0x204018,      0,  64 << 10, 256, ER_4K) },
 };
 
 typedef enum {
@@ -402,6 +408,7 @@ typedef enum {
     BRRD = 0x16,
     BRWR = 0x17,
     JEDEC_READ = 0x9f,
+    READ_UNIQUE_ID = 0x4b,
     BULK_ERASE_60 = 0x60,
     BULK_ERASE = 0xc7,
     READ_FSR = 0x70,
@@ -809,6 +816,14 @@ static void complete_collecting_data(Flash *s)
     case QIOR4:
         s->state = STATE_READ;
         break;
+    case READ_UNIQUE_ID:
+        /* The 4 dummy bytes were collected; stream out a synthetic, non-zero
+         * 8-byte factory ID so firmware polling it does not spin on zeros. */
+        memcpy(s->data, "\x00\x14\x78\xc0\xde\x01\x23\x45", 8);
+        s->pos = 0;
+        s->len = 8;
+        s->state = STATE_READING_DATA;
+        break;
     case ERASE_4K:
     case ERASE4_4K:
     case ERASE_32K:
@@ -1006,7 +1021,7 @@ static uint8_t numonyx_extract_cfg_dummy_bytes(Flash *s)
     mode = numonyx_mode(s);
     dummy_bits = extract32(s->volatile_cfg, 4, 4);
 
-    /*
+/*
      * The default nubmer of dummy cycles is only related to the SPI
      * protocol mode. For QSPI it is 10, otherwise it is 8.
      */
@@ -1041,13 +1056,7 @@ static uint8_t numonyx_extract_cfg_dummy_bytes(Flash *s)
          }
     }
 
-    /*
-     * Assert that the dummy bit count is byte-aligned
-     * as SSI core can only consume whole dummy bytes.
-     */
     assert(dummy_bits % 8 == 0);
-
-    /* return the number of dummy bytes */
     return dummy_bits / 8;
 }
 
@@ -1110,7 +1119,16 @@ static void decode_fast_read_cmd(Flash *s)
         s->needed_bytes += 1;
         break;
     case MAN_WINBOND:
-        s->needed_bytes += 1;
+        /*
+         * The Octeon boot/read path (hw/ssi/octeon_spi.c) drives a fixed
+         * 0x0B frame: opcode + 3-byte address + 5 dummy bytes
+         * (OCT_SPI_NOR_READ_DUMMY).  m25p80 must consume those 5 dummy bytes
+         * before streaming data, otherwise the returned bytes are shifted
+         * +4 and the staged loader (win1) becomes flash[0x10004..].  A Winbond
+         * part's SFDP/default dummy is 1 byte, but this model is tuned to this
+         * loader's controller timing.
+         */
+        s->needed_bytes += 5;
         break;
     case MAN_NUMONYX:
         s->needed_bytes += numonyx_extract_cfg_dummy_bytes(s);
@@ -1253,6 +1271,16 @@ static void decode_new_cmd(Flash *s, uint32_t value)
     case RDID_90:
     case RDID_AB:
         s->needed_bytes = get_addr_length(s);
+        s->pos = 0;
+        s->len = 0;
+        s->state = STATE_COLLECTING_DATA;
+        break;
+    case READ_UNIQUE_ID:
+        /* READ UNIQUE ID (0x4b): 4 dummy bytes, then an 8-byte factory ID is
+         * streamed out.  The real parts return a fixed per-chip UID; firmware
+         * (e.g. TP-Link rsa_check / tddpd) polls this and loops if it is
+         * all-zero, so hand back a synthetic non-zero value. */
+        s->needed_bytes = 4;
         s->pos = 0;
         s->len = 0;
         s->state = STATE_COLLECTING_DATA;
@@ -1444,22 +1472,25 @@ static void decode_new_cmd(Flash *s, uint32_t value)
         break;
 
     case JEDEC_READ:
-        if (get_man(s) != MAN_NUMONYX || numonyx_mode(s) == MODE_STD) {
-            trace_m25p80_populated_jedec(s);
-            for (i = 0; i < s->pi->id_len; i++) {
-                s->data[i] = s->pi->id[i];
-            }
-            for (; i < SPI_NOR_MAX_ID_LEN; i++) {
-                s->data[i] = 0;
-            }
-
-            s->len = SPI_NOR_MAX_ID_LEN;
-            s->pos = 0;
-            s->state = STATE_READING_DATA;
-        } else {
-            qemu_log_mask(LOG_GUEST_ERROR, "M25P80: Cannot execute JEDEC read "
-                          "in DIO or QIO mode\n");
+        /*
+         * Real NOR parts answer a JEDEC ID read (0x9F) in any SPI mode:
+         * 0x9F is always clocked in/interpreted in 4-wire standard mode
+         * regardless of the DIO/QIO capability bits, so a nonstandard-mode
+         * flash must still return its ID.  The H3C MiniGR1B0 stage-1.5 relies
+         * on this when U-Boot's `sf probe` interrogates the part, which is
+         * configured (nonvolatile-cfg=0x0FF3) for MODE_QIO.
+         */
+        trace_m25p80_populated_jedec(s);
+        for (i = 0; i < s->pi->id_len; i++) {
+            s->data[i] = s->pi->id[i];
         }
+        for (; i < SPI_NOR_MAX_ID_LEN; i++) {
+            s->data[i] = 0;
+        }
+
+        s->len = SPI_NOR_MAX_ID_LEN;
+        s->pos = 0;
+        s->state = STATE_READING_DATA;
         break;
 
     case RDCR:

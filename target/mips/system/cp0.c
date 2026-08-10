@@ -19,6 +19,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "system/physmem.h"
 #include "cpu.h"
 #include "internal.h"
 #include "exec/cputlb.h"

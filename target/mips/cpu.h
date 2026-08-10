@@ -341,6 +341,9 @@ typedef struct mips_def_t mips_def_t;
 #define CP0_REG09__COUNT           0
 #define CP0_REG09__SAARI           6
 #define CP0_REG09__SAAR            7
+/* Octeon: sel 6 of register 9 is the 64-bit CvmCount (the "saari" sel is a
+ * MIPS32r6 feature that Octeon never uses, so the two can share the number). */
+#define CP0_REG09__CVMCOUNT        6
 /* CP0 Register 10 */
 #define CP0_REG10__ENTRYHI         0
 #define CP0_REG10__GUESTCTL1       4
@@ -787,6 +790,9 @@ typedef struct CPUArchState {
  * CP0 Register 9
  */
     int32_t CP0_Count;
+    /* Octeon CvmCount: 64-bit free-running counter (CP0 reg 9 sel 6).
+     * Base value written by mtc0; reads add elapsed time at eclock Hz. */
+    uint64_t CP0_CvmCount;
 #define CP0SAARI_TARGET 0    /*  5..0  */
 #define CP0SAAR_BASE    12   /* 43..12 */
 #define CP0SAAR_SIZE    1    /*  5..1  */
@@ -801,6 +807,13 @@ typedef struct CPUArchState {
  * CP0 Register 11
  */
     int32_t CP0_Compare;
+    /* Octeon CvmMemCtl (CP0 reg 11 sel 7).  Bit 6 = CVMSEG user enable:
+     * resume() only saves CVMSEG when it is set; on CN30xx it defaults to 0. */
+    uint64_t CP0_CvmMemCtl;
+    /* Octeon CvmCtl (CP0 reg 9 sel 7).  The boot stub ORs bits 13:12 (0x6000)
+     * during early cache-as-RAM init before touching the L2 scratch window;
+     * plain writable 64-bit field so later reads see the firmware's value. */
+    uint64_t CP0_CvmCtl;
 /*
  * CP0 Register 12
  */
@@ -1217,8 +1230,31 @@ typedef struct CPUArchState {
     uint32_t CP0_TCStatus_rw_bitmask; /* Read/write bits in CP0_TCStatus */
     uint64_t insn_flags; /* Supported instruction set */
 
+    /* Cavium OCTEON COP2 (coprocessor 2) register file.  Octeon repurposes
+     * the standard MIPS COP2 slot: bits[25:21] select the sub-opcode
+     * (1=DMFC2, 5=DMTC2), bits[20:16] the GPR, and bits[15:0] the COP2
+     * register index.  Index is masked here to keep the state small; only
+     * the handful of registers the SDK touches are needed in practice. */
+    uint64_t CP2[2048];
+
+    /* Cavium OCTEON COP2 CRC32 engine state.  The CFE bootloader computes a
+     * reflected CRC-32 (poly 0x04C11DB7, IV reflected) over the Stage 1.5
+     * image via the COP2 CRC selectors (CVM_MT_CRC_* / CVM_MF_CRC_*).
+     * `crc_iv` holds the running CRC in its stored form and `crc_poly` the
+     * generator polynomial; see octeon_translate.c helper callbacks. */
+    uint32_t octeon_crc_iv;
+    uint32_t octeon_crc_poly;
+
     /* Fields up to this point are cleared by a CPU reset */
     struct {} end_reset_fields;
+
+    /* CP0 Register 27 (CacheErr) — read via mfc0/dmfc0 reg27/sel0.
+     * Placed AFTER end_reset_fields so a CPU reset's memset [0,end_reset_fields)
+     * does NOT clear it.  Machine models (e.g. Octeon) set this to the real
+     * board-internal post-BIST CacheErr status; the generic all-zero default
+     * makes the loader's displayErrorRegC0_Icache() falsely report
+     * "BIST FAILURE: COP0_ICACHEERR_REG". */
+    uint64_t CP0_CacheErr;
 
     /* Fields from here on are preserved across CPU reset. */
 #if !defined(CONFIG_USER_ONLY)

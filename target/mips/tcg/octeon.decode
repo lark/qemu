@@ -31,6 +31,11 @@ BBIT         11 set:1 . 10 rs:5 ..... offset:s16 p=%bbit_p
 # QMAC.0x rs, rt
 # QMACS.0x rs, rt
 
+# Cache: zero cache block touch
+# ZCBT rs (spec2_op, zcbt_op=0x1d, cvm_op=0x1f) -- zeroes the 128-byte
+# Octeon L2 cache line containing rs.  Used by clear_page() to zero pages.
+ZCBT         011100 rs:5 00000 00000 11101 011111
+
 @r3          ...... rs:5 rt:5 rd:5 ..... ......
 &cmpi        rs rt imm
 %bitfield_p  0:1 6:5
@@ -86,7 +91,7 @@ LAW          011100 ..... ..... ..... 10110 011111 @laa
 LAWD         011100 ..... ..... ..... 10111 011111 @laa
 
 &zcb         base
-ZCB          011100 base:5 00000 00000 1110- 011111 &zcb
+ZCB          011100 base:5 00000 00000 11100 011111 &zcb
 
 &lx          base index rd
 @lx          ...... base:5 index:5 rd:5 ...... ..... &lx
