@@ -537,6 +537,12 @@ static void arbator_machine_init(MachineState *machine)
 
     /* Dispatch to the per-vendor init path; only the call sequence
      * differs, and every vendor fills ctx->cpu via arbator_create_cpu(). */
+    if ((desc->soc_type & 0xFFFF0000U) == SOC_VENDOR_REALTEK) {
+        ArbatorMachineCtx ctx = { .machine = machine, .desc = desc };
+        arbator_rtl_machine_init(&ctx);
+        return;
+    }
+
     /* All other vendors (Atheros ath79 family). */
     {
         ArbatorMachineCtx ctx = { .machine = machine, .desc = desc };
