@@ -36,6 +36,7 @@ system_ss.add(when: 'CONFIG_XILINX', if_true: files('xilinx_intc.c'))
 system_ss.add(when: 'CONFIG_XLNX_ZYNQMP', if_true: files('xlnx-zynqmp-ipi.c'))
 system_ss.add(when: 'CONFIG_XLNX_ZYNQMP_PMU', if_true: files('xlnx-pmu-iomod-intc.c'))
 system_ss.add(when: 'CONFIG_ATH79_MISC_INTC', if_true: files('ath79_misc_intc.c'))
+system_ss.add(when: 'CONFIG_RTL8198D_ICTL', if_true: files('rtl8198d_ictl.c'))
 
 if config_all_devices.has_key('CONFIG_APIC') or \
    config_all_devices.has_key('CONFIG_I8259') or \

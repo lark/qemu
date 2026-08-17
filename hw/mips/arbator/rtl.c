@@ -19,9 +19,14 @@
 #include "hw/char/serial.h"
 #include "hw/misc/unimp.h"
 #include "hw/ssi/ssi.h"
+#include "hw/ssi/rtl_otto_spi.h"
 #include "hw/intc/mips_gic.h"
+#include "hw/intc/rtl8198d_ictl.h"
 #include "hw/misc/mips_cmgcr.h"
+#include "hw/misc/rtl8198d_mc.h"
 #include "hw/net/switch_core.h"
+#include "hw/net/rtl8686_gmac.h"
+#include "hw/net/rtl9607c_switch.h"
 #include "target/mips/cpu.h"
 #include "system/system.h"
 #include "system/reset.h"
@@ -149,6 +154,13 @@ static void rtl_gic_install(MachineState *machine)
 #define RTL_KERNEL_LOAD_PHYS  0x14140000   /* flash mm offset 0x140000 = k0 partition */
 #define RTL_KERNEL_LOAD_VIRT  0x94140000
 
+/* Switch-core CPU-port RX into the RTL8686 GMAC ring, src_port in opts3. */
+static void rtl_sw_cpu_rx(void *opaque, const uint8_t *buf, size_t len,
+                          uint8_t src_port)
+{
+    rtl8686_gmac_cpu_receive(RTL8686_GMAC(opaque), buf, len, src_port);
+}
+
 void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
 {
     MachineState *machine = ctx->machine;
@@ -164,10 +176,85 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
     qemu_register_reset(rtl_freq_table_reset, cpu);
     rtl_gic_install(machine);
 
+    /* Legacy INTC + TC0 @ 0x18003000, cascaded to CPU IP2. */
+    {
+        DeviceState *intc = qdev_new(TYPE_RTL8198D_ICTL);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(intc), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(intc), 0, RTL_ICTL_BASE);
+        sysbus_connect_irq(SYS_BUS_DEVICE(intc), 0, cpu->env.irq[2]);
+    }
+
+
     memory_region_add_subregion(get_system_memory(), 0, machine->ram);
 
     arbator_urm_add_region("ddr", 0, machine->ram_size, 4);
     arbator_urm_publish();
+
+    /* Memory controller (DDR size probe target) and OCP PLL. */
+    {
+        DeviceState *mc = qdev_new(TYPE_RTL8198D_MC);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(mc), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(mc), 0, RTL_MC_BASE);
+        sysbus_mmio_map(SYS_BUS_DEVICE(mc), 1, RTL_OCP_PLL_BASE);
+    }
+
+    /* RTL9607C switch core over 0x1b000000, plus the HW I2C for the RTC. */
+    RTL9607CSwitchState *rtl_sw;
+    {
+        DeviceState *sw = qdev_new(TYPE_RTL9607C_SWITCH);
+        qdev_prop_set_uint8(sw, "num-ports", desc->num_ports);
+        qdev_prop_set_uint8(sw, "cpu-port-id", desc->cpu_port_id);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(sw), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(sw), 0, RTL_SW_BASE);
+        rtl_sw = RTL9607C_SWITCH(sw);
+
+        /* Panel ports 1..N, in hardware order, before realize(). */
+        {
+            ArbatorNetEndpoint eps[ARBATOR_NET_MAX_PORTS];
+            unsigned n_eps = 0;
+
+            for (unsigned i = 0; i < desc->num_panel_ports; i++) {
+                eps[n_eps++] = (ArbatorNetEndpoint) {
+                    .kind = ARBATOR_NET_ENDPOINT_SWITCH,
+                    .core = &rtl_sw->core,
+                    .port = desc->panel_ports[i],
+                };
+            }
+            arbator_net_bind(&ams->net_ports, eps, n_eps, &error_fatal);
+        }
+
+        switch_core_create_port_nics(&rtl_sw->core, "rtl9607c-sw",
+                                     "rtl9607c.port%d", &rtl_sw->guard);
+
+        /* Hard-enable all ports: the rootfs stops before `switch -t init`. */
+        for (uint8_t i = 0; i < rtl_sw->core.num_ports; i++) {
+            SwitchCorePort *p = &rtl_sw->core.ports[i];
+            p->enabled   = true;
+            p->link_up   = true;
+            p->stp_state = 4;   /* STP forwarding */
+        }
+
+        fprintf(stderr, "RTL: switch MIIM emulation on; "
+                "I2C ctrl + pt7c4337 RTC (0x68); "
+                "forwarding core: %u ports (CPU port %u)\n",
+                rtl_sw->core.num_ports, rtl_sw->core.cpu_port_id);
+    }
+
+    /* RTL8686 GMAC0 = switch CPU port; IRQ -> GIC shared 36. */
+    {
+        DeviceState *gmac = qdev_new(TYPE_RTL8686_GMAC);
+        RTL8686GMACState *gs;
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(gmac), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(gmac), 0, RTL_GMAC0_BASE);
+        sysbus_connect_irq(SYS_BUS_DEVICE(gmac), 0,
+                           qdev_get_gpio_in(rtl_gic_dev, RTL_GMAC0_GIC_IRQ));
+
+        gs = RTL8686_GMAC(gmac);
+        gs->switch_core = &rtl_sw->core;
+        gs->cpu_port_id = rtl_sw->core.cpu_port_id;
+        rtl_sw->core.cpu_rx        = rtl_sw_cpu_rx;
+        rtl_sw->core.cpu_rx_opaque = gs;
+    }
 
     /* ns16550a @ 0x18002000; IRQ to GIC shared 23, else TX stalls. */
     {
@@ -195,6 +282,69 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
         memset(memory_region_get_ram_ptr(guard), 0xFF, 0x1000);
         memory_region_add_subregion(get_system_memory(),
                                     RTL_FLASH_MM_BASE - 0x1000, guard);
+    }
+
+    /* "Otto Gen 3" SPI-NOR controller @ 0x18001200 with a real m25p80 on its
+     * SSI bus.  The part is a XM25QH128CHIQ, but "gd25q127c" (C8 40 18) is
+     * the only 16 MiB ID both U-Boot's probe table and the kernel accept. */
+    {
+        DeviceState *spi_dev = qdev_new(TYPE_RTL_OTTO_SPI);
+        qdev_prop_set_uint64(spi_dev, "flash-size",
+                             (uint64_t)desc->flash_size_mb * MiB);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(spi_dev), &error_fatal);
+        {
+            SSIBus *bus = (SSIBus *)qdev_get_child_bus(DEVICE(spi_dev), "ssi");
+            DeviceState *flash = qdev_new("gd25q127c");
+            if (ams->flash_image) {
+                BlockBackend *blk = blk_new_open(ams->flash_image, NULL, NULL,
+                                                 BDRV_O_RDWR, &error_fatal);
+                qdev_prop_set_drive_err(flash, "drive", blk, &error_fatal);
+
+                /* Copy the kernel uImage into k0 before realize: realize
+                 * snapshots the backend, avoiding slow SPI page programs. */
+                if (machine->kernel_filename) {
+                    gsize ksz = 0;
+                    g_autofree char *kbuf = NULL;
+                    GError *kerr = NULL;
+                    if (!g_file_get_contents(machine->kernel_filename, &kbuf,
+                                             &ksz, &kerr)) {
+                        error_report("Failed to read kernel image '%s': %s",
+                                     machine->kernel_filename,
+                                     kerr ? kerr->message : "unknown");
+                        exit(EXIT_FAILURE);
+                    }
+                    if (RTL_KERNEL_LOAD_PHYS + ksz >
+                        RTL_FLASH_MM_BASE + RTL_OTTO_SPI_PHYSMAP_SIZE) {
+                        error_report("Kernel uImage too large for RAM");
+                        exit(EXIT_FAILURE);
+                    }
+                    if (blk_pwrite(blk, RTL_KERNEL_LOAD_PHYS - RTL_FLASH_MM_BASE,
+                                   ksz, kbuf, 0) < 0) {
+                        error_report("Failed to pre-load kernel uImage into "
+                                     "flash backend");
+                        exit(EXIT_FAILURE);
+                    }
+                    info_report("RTL: pre-loaded kernel uImage (%zu bytes) "
+                                "into k0 at flash offset 0x%x (virt 0x%"
+                                PRIx64 ")",
+                                ksz, RTL_KERNEL_LOAD_PHYS - RTL_FLASH_MM_BASE,
+                                (uint64_t)RTL_KERNEL_LOAD_VIRT);
+                }
+            }
+            ssi_realize_and_unref(flash, bus, &error_fatal);
+            /* Reset to standard mode: man=Numonyx refuses JEDEC reads. */
+            device_cold_reset(flash);
+            sysbus_connect_irq(SYS_BUS_DEVICE(spi_dev), 0,
+                               qdev_get_gpio_in_named(flash, SSI_GPIO_CS, 0));
+        }
+
+        /* Region 0: registers.  Region 1: physmap window @ 0x14000000 to SSI. */
+        memory_region_add_subregion(get_system_memory(), RTL_SPI_BASE,
+                                    sysbus_mmio_get_region(
+                                        SYS_BUS_DEVICE(spi_dev), 0));
+        memory_region_add_subregion(get_system_memory(), RTL_FLASH_MM_BASE,
+                                    sysbus_mmio_get_region(
+                                        SYS_BUS_DEVICE(spi_dev), 1));
     }
 
     if (ams->uboot_image) {

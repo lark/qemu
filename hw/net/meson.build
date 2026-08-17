@@ -49,6 +49,8 @@ system_ss.add(when: 'CONFIG_VIRTIO_NET', if_true: files('virtio-net.c'))
 system_ss.add(when: 'CONFIG_ATH79_ETH', if_true: files('ath79_eth.c'))
 system_ss.add(when: 'CONFIG_ATH79_GMAC', if_true: files('ath79_gmac.c'))
 system_ss.add(when: 'CONFIG_SWITCH_CORE', if_true: files('switch_core.c'))
+system_ss.add(when: 'CONFIG_RTL8686_GMAC', if_true: files('rtl8686_gmac.c'))
+system_ss.add(when: 'CONFIG_RTL9607C_SWITCH', if_true: files('rtl9607c_switch.c'))
 
 if have_vhost_net
   system_ss.add(when: 'CONFIG_VIRTIO_NET', if_true: files('vhost_net.c'))
