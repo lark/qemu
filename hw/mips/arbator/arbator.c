@@ -238,6 +238,47 @@ static const ArbatorPlatformDesc platform_tl_ac100_v6 = {
     .cmdline_extra  = "console=ttyS0,115200",
 };
 
+/* --- H3C MiniGR1B0 (MiniGR60 -> "h3c-mini-m60") --- */
+
+/* Cavium OCTEON CN30xx-class MIPS64 network SoC (5-port GbE), 256 MiB
+ * DDR3, 16 MiB parallel NOR.  The NOR is statically mapped at the MIPS
+ * reset vector 0x1FC00000 (kseg1 0xBFC00000), so unlike the ath79 parts
+ * no dynamic SPI XIP boot-alias is needed (see octeon.c). */
+static const ArbatorFlashPartition h3c_mini_m60_parts[] = {
+    { .name = "uboot",  .offset = 0x000000, .size = 0x0E0000,
+      .read_only = true },
+    { .name = "kernel", .offset = 0x0E0000, .size = 0x290000,
+      .read_only = false },
+    { .name = "rootfs", .offset = 0x370000, .size = 0xC90000,
+      .read_only = false },
+};
+
+static const ArbatorPlatformDesc platform_h3c_mini_m60 = {
+    .name           = "h3c-mini-m60",
+    .compatible     = "h3c,mini-gr60",
+    .vendor         = "H3C",
+    .model          = "MiniGR1B0 (MiniGR60)",
+
+    .soc_type       = SOC_OCTEON_CN30XX,
+    /* Initial Octeon guess; firmware PRId probing later identifies the
+     * CN71xx family. */
+    .cpu_model      = "Octeon68XX",
+    .cpu_freq_hz    = 800000000,
+
+    .ram_size_mb    = 256,
+
+    .flash_size_mb  = 16,
+    .partitions     = h3c_mini_m60_parts,
+    .num_partitions = ARRAY_SIZE(h3c_mini_m60_parts),
+
+    .gpio_entries     = NULL,
+    .num_gpio_entries = 0,
+
+    .uart_base     = 0x0001180000000800, /* MIO_UART0 (16550, regshift=3) */
+
+    .kernel_load_addr = 0xFFFFFFFF80100000, /* MIPS64 kseg0 placeholder */
+};
+
 /* ========== Shared loader parameters + CPU reset handler ========== */
 ArbatorLoaderParams arbator_loaderparams;
 
@@ -250,6 +291,11 @@ static void arbator_cpu_reset(void *opaque)
     CPUState *cs = CPU(cpu);
 
     cpu_reset(cs);
+
+    /* Firmware BIST (octeon_bist.c) needs CP0 CacheErr ($27,sel0) bits
+     * [55:40] == 0x7f7f; QEMU hard-codes 0, which makes it report
+     * "BIST FAILURE: COP0_ICACHEERR_REG".  Seed the CN61xx post-BIST value. */
+    env->CP0_CacheErr = 0x7f7f0000000000ULL;
 
     /* Advertise the configured VPE/TC count to the kernel via MVPConf0. */
     arbator_mips_mt_config(cpu);
@@ -276,9 +322,49 @@ static void arbator_cpu_reset(void *opaque)
             return;
         }
 
+        /* Neither uboot= nor -kernel: the on-chip mask BootROM at the reset
+         * vector 0xffffffffbfc00000 stages the stage-1 stub (-> c100 L2
+         * scratch alias, phys 0x1ff00000) and the stage-1.5 loader (-> win1,
+         * phys 0x01000000), sets a0 to the loader entry and jumps to the
+         * stub.  Both regions are already staged and the stub ends with
+         * `jr a0`; Octeon has no SPI-flash XIP at 0x1fc00000. */
+        env->active_tc.PC = 0xffffffffc1000000ULL;      /* stage-1 stub (c100) */
+        env->active_tc.gpr[4] = 0xffffffffc0000000ULL;  /* a0 = stage-1.5 entry */
+        env->CP0_Status &= ~(1 << CP0St_BEV);        /* stub re-clear is fine */
     }
 
-
+    /* SMP on OCTEON: the CPU model carries no ASE_MT, so generic MIPS
+     * reset does not freeze secondary cores.  The guest bring-up is a
+     * pure software handshake (octeon_processor_boot/sp/gp consumed in
+     * octeon_spin_wait_boot), so secondaries are started directly at the
+     * guest's own hotplug entry. */
+    if ((env->insn_flags & INSN_OCTEON) && cs->cpu_index != 0) {
+        info_report("Octeon: secondary core %d reset (-> octeon_hotplug_entry)",
+                    cs->cpu_index);
+        if (cs->cpu_index == 1) {
+            /* octeon_hotplug_entry is the complete secondary bootstrap here:
+             * TLB/cache/CP0 prologue, then octeon_spin_wait_boot, which waits
+             * for octeon_processor_boot == coreid, loads gp/sp from the
+             * handshake globals and jumps to smp_bootstrap.
+             *
+             * The main core releases CPU1 by writing cvmx_boot_vector[1]
+             * (phys 0x820) and raising a CIU NMI (phys 0x1070000000718, see
+             * oct_ciu_write); the NMI hook unhalts us.
+             *
+             * HWREna bit 0 must be set: the entry reads the core id with
+             * `rdhwr v0,$0` and no firmware ran to enable it (EXCP_RI). */
+            env->CP0_HWREna |= 1;
+            env->active_tc.PC = 0xffffffff80588cfcULL; /* octeon_hotplug_entry */
+            /* rr/MTTCG: cpu_can_run does not gate on halted, so the core
+             * simply spins in octeon_spin_wait_boot. */
+            cs->halted = 0;
+            env->active_tc.CP0_TCHalt = 0;
+        } else {
+            /* cores 2+ were not wired up; leave them halted. */
+            cs->halted = 1;
+            env->active_tc.CP0_TCHalt = 1;
+        }
+    }
 }
 
 /* Set MVPConf0 so the kernel detects the correct number of VPEs.  Called
@@ -543,6 +629,18 @@ static void arbator_machine_init(MachineState *machine)
         return;
     }
 
+    if ((desc->soc_type & 0xFFFF0000U) == SOC_VENDOR_OCTEON) {
+#ifdef CONFIG_FDT
+        ArbatorMachineCtx ctx = { .machine = machine, .desc = desc };
+        arbator_octeon_machine_init(&ctx);
+        return;
+#else
+        error_report("arbator: model '%s' requires libfdt support",
+                     desc->name);
+        exit(EXIT_FAILURE);
+#endif
+    }
+
     /* All other vendors (Atheros ath79 family). */
     {
         ArbatorMachineCtx ctx = { .machine = machine, .desc = desc };
@@ -677,6 +775,7 @@ static void arbator_register_types(void)
     arbator_platform_register(&platform_tl_ac100_v3);
     arbator_platform_register(&platform_tl_r470tp_v6);
     arbator_platform_register(&platform_tl_ac100_v6);
+    arbator_platform_register(&platform_h3c_mini_m60);
 }
 
 type_init(arbator_register_types);

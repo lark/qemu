@@ -47,6 +47,7 @@ config ARBATOR_MIPS
     select ATH79_GPIO
     select ATH79_SPI
     select RTL_OTTO_SPI
+    select OCTEON_SPI
     select RTL8686_GMAC
     select RTL9607C_SWITCH
     select RTL8198D_MC
