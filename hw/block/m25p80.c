@@ -1056,8 +1056,14 @@ static uint8_t numonyx_extract_cfg_dummy_bytes(Flash *s)
          }
     }
 
-    assert(dummy_bits % 8 == 0);
-    return dummy_bits / 8;
+    /*
+     * SSI core can only consume whole dummy bytes, so round any partial
+     * byte up to a whole byte instead of asserting.  Some real boot ROMs
+     * program a dummy-clock count (e.g. 5 cycles in QIO) that is not
+     * byte-aligned after the x4 conversion; a fatal assert here otherwise
+     * aborts the emulation during early NOR boot.
+     */
+    return DIV_ROUND_UP(dummy_bits, 8);
 }
 
 static uint8_t macronix_extract_cfg_dummy_bytes(Flash *s, uint8_t bus_width)

@@ -258,18 +258,15 @@ target_ulong HELPER(rdhwr_xnp)(CPUMIPSState *env)
     return (env->CP0_Config5 >> CP0C5_XNP) & 1;
 }
 
-target_ulong HELPER(rdhwr_chord)(CPUMIPSState *env)
-{
-    check_hwrena(env, 30, GETPC());
-    return env->octeon_crypto.chord;
-}
-
 target_ulong HELPER(rdhwr_cvmcount)(CPUMIPSState *env)
 {
     check_hwrena(env, 31, GETPC());
 #ifdef CONFIG_USER_ONLY
     return cpu_get_host_ticks();
 #else
+    if (env->insn_flags & INSN_OCTEON) {
+        return cpu_mips_get_cvmcount(env);
+    }
     return (uint32_t)cpu_mips_get_count(env);
 #endif
 }
