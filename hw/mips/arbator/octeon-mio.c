@@ -186,6 +186,8 @@ static uint64_t oct_mio_read(void *opaque, hwaddr pa, unsigned size)
         val = OCT_MIO_DCO_FREQ_VAL;
     } else if (pa == OCT_MIO_CPU_TYPE) {
         val = OCT_MIO_CPU_TYPE_VAL;
+    } else if (pa == OCT_MIO_FPA_CMD_EN) {
+        val = OCT_MIO_FPA_CMD_EN_VAL;
     } else if (pa == OCT_MIO_LMC0_DCLK_CNT_LO) {
         uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         val = muldiv64(now, OCT_MIO_DCLK_HZ, NANOSECONDS_PER_SECOND);

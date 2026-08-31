@@ -381,6 +381,20 @@ uint64_t arbator_octeon_populate_bootinfo(uint64_t kernel_high_phys,
     stq_be_p(bmd + BMD_HEAD_ADDR_OFF, head);
     arbator_boot_write(bootmem_phys, bmd, sizeof(bmd));
 
+    /* Entry 0 of the named table: the driver's fallback find_named_block() copies
+     * it and ORs CKSEG0/XKPHYS into base_addr@+0, so the kernel finds an existing
+     * block instead of "Unable to allocate initial buffer.". */
+    if (cmdqueue_phys) {
+        static const char cmdqueue_name[] = "cvmx_cmd_queues";
+        uint8_t ne[0x100] = { 0 };
+        stq_be_p(ne + 0x00, cmdqueue_phys);       /* base_addr */
+        stq_be_p(ne + 0x08, cmdqueue_size);       /* block_size */
+        memcpy(ne + 0x10, cmdqueue_name, sizeof(cmdqueue_name));
+        arbator_boot_write(named_phys, ne, sizeof(ne));
+        info_report("Octeon: pre-register named block \"%s\" base=0x%" PRIx64
+                    " size=0x%" PRIx64 " @table 0x%" PRIx64,
+                    cmdqueue_name, cmdqueue_phys, cmdqueue_size, named_phys);
+    }
     info_report("Octeon: cvmx_bootmem desc@0x%" PRIx64
                 " head_addr=0x%" PRIx64
                 " free=[0x%" PRIx64 "+0x%" PRIx64
