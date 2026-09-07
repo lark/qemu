@@ -29,6 +29,12 @@
 #include <libfdt.h>
 
 
+/* L2-as-RAM (CAR) window, win1 = phys 0x01000000: the mask BootROM stages the
+ * bootloader here; it overlays 1MB of DDR until firmware returns L2 to cache. */
+
+/* L2 scratch for the early stack of the stage-1 stub (its kseg2 alias maps here
+ * by physaddr, see octeon.c "Early-boot L2 scratch"). */
+#define OCTEON_L2SCRATCH_BASE 0x1ff00000ULL
 
 /* Bytes the mask BootROM copies from flash[0..LOADER_SIZE) into the CAR window
  * on every reset (matches the extracted bootloader.bin). */

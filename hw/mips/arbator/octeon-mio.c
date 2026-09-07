@@ -110,6 +110,9 @@
 /* CVMX_MIO_BOOT_BIST_STAT: any set bit means "BIST FAILURE", so read 0.  The
  * firmware only fence-reads it and never consumes the value. */
 #define OCT_MIO_BOOT_BIST_STAT  0xf8ULL
+/* L2-as-RAM (CAR) window at phys 0x01000000: enabled while CAR is active and
+ * disabled when the L2 returns to cache mode so DDR shows through. */
+#define OCTEON_L2CCAR_SIZE 0x100000u   /* 1MB = full CN61xx L2 (512 sets x16 assoc x128B) */
 static int oct_lmc_wlevel_idx(hwaddr pa)
 {
     if (pa < OCT_MIO_LMC0_WLEVEL_RANK0) { return -1; }
