@@ -31,6 +31,7 @@
  * pp_dbg 0x708, gstop 0x710, nmi 0x718, fuse 0x728, bist 0x730, soft_*; writes
  * are absorbed, reads return reset values. */
 #define OCTEON_CIU_BASE   0x0001070000000000ULL
+#define OCT_CIU_FUSE_OFF  0x728ULL
 
 /* Routing: MIO_UART0 is CIU line 34 (SUM0 bit 34); plat_irq_dispatch pushes CIU
  * lines 0..63 into octeon_irq_ip2_ciu, which reads per-core SUM0 at offset
@@ -95,7 +96,10 @@ static int oct_ciu_access_core(void)
 static uint64_t oct_ciu_read(void *opaque, hwaddr pa, unsigned size)
 {
     uint64_t val = 0;
-    if ((pa >= CIU_MBOX_CLR0_OFF) && (pa < CIU_MBOX_CLR0_OFF +
+    if (pa == OCT_CIU_FUSE_OFF) {
+        /* Report both physical cores present (PP0 + PP1). */
+        val = (1ULL << OCTEON_MAX_CORES) - 1;
+    } else if ((pa >= CIU_MBOX_CLR0_OFF) && (pa < CIU_MBOX_CLR0_OFF +
                      OCTEON_MAX_CORES * CIU_MBOX_SET_STRIDE)) {
         /* MBOX_CLR_n: return the pending bits; the guest clears them by W1C. */
         int box = (int)((pa - CIU_MBOX_CLR0_OFF) / CIU_MBOX_SET_STRIDE);
