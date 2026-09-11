@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+{
+  qemu_plugin_arb_urm_get_info;
+};

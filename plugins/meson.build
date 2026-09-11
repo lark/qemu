@@ -21,7 +21,8 @@ if not enable_modules
     # LLVM/lld does not support exporting specific symbols. However, it works
     # out of the box with dllexport/dllimport attribute we set in the code.
   else
-    emulator_link_args += ['-Xlinker', '--dynamic-list=' + qemu_plugin_symbols.full_path()]
+    emulator_link_args += ['-Xlinker', '--dynamic-list=' + qemu_plugin_symbols.full_path(),
+                           '-Xlinker', '--dynamic-list=' + (meson.current_source_dir() / 'arbator-urm.symbols')]
   endif
 endif
 

@@ -3,3 +3,9 @@
 config ARBATOR
     bool
 
+# Unwritten-read monitor: debug-only, never enabled by default.  Turn on to
+# build hw/arbator/urm and use -M arbator,urm=on with contrib/plugins/arb_urm.
+config ARBATOR_URM
+    bool
+    depends on ARBATOR
+    default n

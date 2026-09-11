@@ -8,3 +8,5 @@ if lzma.found()
 else
   system_ss.add(when: 'CONFIG_ARBATOR', if_true: files('arbator.c'))
 endif
+specific_ss.add(when: 'CONFIG_ARBATOR',
+                if_true: files('urm/arbator-urm.c'))

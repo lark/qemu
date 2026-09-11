@@ -3,8 +3,8 @@
  *
  * Layout of the "ever written" bitmap handed from the arbator URM module
  * (hw/arbator/urm/arbator-urm.c) to its TCG plugin.  This is a debug-only
- * interface, not part of the stable QEMU plugin API; it exists only in builds
- * with CONFIG_ARBATOR_URM.
+ * interface, not part of the stable QEMU plugin API; without
+ * CONFIG_ARBATOR_URM the query function returns false.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
