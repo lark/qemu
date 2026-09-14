@@ -307,9 +307,8 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
             DeviceState *flash = qdev_new("w25q256");
             if (ams->flash_image) {
                 /* Writable backend so the guest (jffs2 mtd8) can erase/write the flash image. */
-                BlockBackend *blk = blk_new_open(ams->flash_image, NULL, NULL,
-                                                 BDRV_O_RDWR, &error_fatal);
-                qdev_prop_set_drive_err(flash, "drive", blk, &error_fatal);
+                arbator_flash_attach(flash, "drive", ams->flash_image,
+                                     &error_fatal);
             }
             /* 0x0FF3 -> MODE_QIO, dummy field 10 clocks = 5 dummy bytes: m25p80 consumes
              * opcode + 8, the loader's 9-byte frame.  0x5FFF (MODE_STD, 1 dummy byte)

@@ -9,6 +9,9 @@
 #include "qemu/units.h"
 #include "elf.h"
 #include "hw/core/loader.h"
+#include "qobject/qdict.h"
+#include "qapi/qapi-builtin-type-infos.h"
+#include "qapi/visitor.h"
 #include "arbator.h"
 
 #if defined(CONFIG_LZMA)
@@ -56,6 +59,104 @@ void arbator_platform_list(void)
                     platform_registry[i]->vendor,
                     platform_registry[i]->model);
     }
+}
+
+const ArbatorPlatformDesc *arbator_platform_require(const char *model)
+{
+    const ArbatorPlatformDesc *desc;
+
+    if (!model) {
+        error_report("No platform model specified. "
+                     "Use '-M arbator,model=<name>'");
+        error_report("Use '-M arbator,model=list' to see available models.");
+        exit(EXIT_FAILURE);
+    }
+
+    if (g_strcmp0(model, "list") == 0) {
+        arbator_platform_list();
+        exit(EXIT_SUCCESS);
+    }
+
+    desc = arbator_platform_lookup(model);
+    if (!desc) {
+        error_report("Unknown platform model: '%s'", model);
+        arbator_platform_list();
+        exit(EXIT_FAILURE);
+    }
+    return desc;
+}
+
+static void arbator_str_prop_get(Object *obj, Visitor *v, const char *name,
+                                 void *opaque, Error **errp)
+{
+    char **slot = (char **)((char *)obj + (uintptr_t)opaque);
+    char *value = g_strdup(*slot ?: "");
+
+    visit_type_str(v, name, &value, errp);
+    g_free(value);
+}
+
+static void arbator_str_prop_set(Object *obj, Visitor *v, const char *name,
+                                 void *opaque, Error **errp)
+{
+    char **slot = (char **)((char *)obj + (uintptr_t)opaque);
+    char *value;
+
+    if (!visit_type_str(v, name, &value, errp)) {
+        return;
+    }
+
+    g_free(*slot);
+    *slot = value;
+}
+
+void arbator_platform_add_str_property(ObjectClass *oc, const char *name,
+                                       ptrdiff_t offset,
+                                       const char *description)
+{
+    object_class_property_add(oc, name, "string", &str_type_info,
+                              arbator_str_prop_get, arbator_str_prop_set,
+                              NULL, (void *)(uintptr_t)offset);
+    object_class_property_set_description(oc, name, description);
+}
+
+/* ===================================================================
+ * Flash image helpers
+ * =================================================================== */
+
+static BlockBackend *arbator_flash_open(const char *path, Error **errp)
+{
+    QDict *opts = qdict_new();
+
+    qdict_put_str(opts, "driver", "raw");
+    return blk_new_open(path, NULL, opts, BDRV_O_RDWR, errp);
+}
+
+BlockBackend *arbator_flash_attach(DeviceState *dev, const char *prop,
+                                   const char *path, Error **errp)
+{
+    BlockBackend *blk = arbator_flash_open(path, errp);
+    BlockBackend *attached;
+
+    if (!blk) {
+        return NULL;
+    }
+    if (!qdev_prop_set_drive_err(dev, prop, blk, errp)) {
+        blk_unref(blk);
+        return NULL;
+    }
+    attached = blk_by_dev(dev);
+    if (attached) {
+        /*
+         * The image is board configuration, not guest storage: it is also
+         * mapped read/write as the SoC flash window, and both ends of a
+         * migration use the same file.  Let migration inactivate the
+         * backend even though the mmap keeps writing to the image.
+         */
+        blk_set_force_allow_inactivate(attached);
+    }
+    blk_unref(blk);
+    return attached;
 }
 
 /* ===================================================================
@@ -128,6 +229,7 @@ uint8_t *arbator_decompress_lzma(const uint8_t *in, size_t in_size,
 ssize_t arbator_load_kernel_buffer(const void *buf, size_t len,
                                    uint64_t (*translate_fn)(void *, uint64_t),
                                    void *translate_opaque,
+                                   uint16_t elf_machine, int elf_data,
                                    uint64_t *entry, uint64_t *low,
                                    uint64_t *high)
 {
@@ -163,7 +265,7 @@ ssize_t arbator_load_kernel_buffer(const void *buf, size_t len,
     }
 
     ssize_t sz = load_elf(tname, NULL, translate_fn, translate_opaque,
-                          entry, low, high, NULL, ELFDATA2MSB, EM_MIPS,
+                          entry, low, high, NULL, elf_data, elf_machine,
                           1, 0);
     bool ok = sz > 0;
     if (!ok) {

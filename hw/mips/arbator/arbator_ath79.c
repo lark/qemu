@@ -33,6 +33,7 @@
 #include "exec/cpu-common.h"
 #include CONFIG_DEVICES
 #include "hw/arbator/arbator-urm.h"
+#include "hw/arbator/arbator-boot.h"
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
@@ -96,6 +97,7 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
 {
     MachineState *machine = ctx->machine;
     const ArbatorPlatformDesc *desc = ctx->desc;
+    const ArbatorMipsPlatformDesc *mdesc = arbator_mips_desc(desc);
     ArbatorMachineState *ams = ARBATOR_MACHINE(machine);
     MIPSCPU *cpu;
     CPUMIPSState *env;
@@ -131,11 +133,6 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
      * 16 MiB physmap window at 0x1F000000 to the m25p80 over SSI, overlays
      * 4 KiB of registers at priority 1, and builds the 0x1FC00000 XIP alias. */
 
-    if (ams->flash_image) {
-        ams->platform.blk = blk_new_open(ams->flash_image, NULL, NULL,
-                                          BDRV_O_RDWR, &error_fatal);
-    }
-
     {
         DeviceState *spi_dev = qdev_new(TYPE_ATH79_SPI);
         qdev_prop_set_uint64(spi_dev, "flash-size",
@@ -146,9 +143,10 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
         {
             SSIBus *bus = (SSIBus *)qdev_get_child_bus(DEVICE(spi_dev), "ssi");
             DeviceState *flash = qdev_new("gd25q127c");
-            if (ams->platform.blk) {
-                qdev_prop_set_drive_err(flash, "drive", ams->platform.blk,
-                                        &error_fatal);
+            if (ams->flash_image) {
+                ams->platform.blk = arbator_flash_attach(flash, "drive",
+                                                         ams->flash_image,
+                                                         &error_fatal);
             }
             ssi_realize_and_unref(flash, bus, &error_fatal);
             sysbus_connect_irq(SYS_BUS_DEVICE(spi_dev), 0,
@@ -174,7 +172,7 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
     /* Mirror RAM one slot higher: early size detection probes up to 128 MB
      * and real silicon wraps the bus beyond RAM, where QEMU would raise a
      * data-bus error instead. */
-    arbator_map_alias(OBJECT(machine), "arbator.ram-alias", &ams->ram_alias,
+    arbator_map_alias(OBJECT(machine), "arbator.ram-alias", &ams->ath79.ram_alias,
                       machine->ram, 0, machine->ram_size,
                       machine->ram_size);
 
@@ -184,13 +182,13 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
     /* QCA956x Hornet SRAM (phys 0x1D000000): early stack at 0xBD001800, tap
      * calibration at 0xBD007F00, lock at 0xBD000000 expects 0x12345678. */
     {
-        memory_region_init_ram(&ams->hornet_lock, OBJECT(&ams->platform),
+        memory_region_init_ram(&ams->ath79.hornet_lock, OBJECT(&ams->platform),
                                "arbator.hornet-lock", 64 * KiB,
                                &error_fatal);
-        uint32_t *magic = memory_region_get_ram_ptr(&ams->hornet_lock);
+        uint32_t *magic = memory_region_get_ram_ptr(&ams->ath79.hornet_lock);
         *magic = cpu_to_be32(0x12345678);
         memory_region_add_subregion(get_system_memory(), 0x1D000000,
-                                    &ams->hornet_lock);
+                                    &ams->ath79.hornet_lock);
     }
 
     /* GPIO -> MISC INTC bit 2; mapped early because i2c-gpio pokes it. */
@@ -205,18 +203,18 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
         sysbus_connect_irq(SYS_BUS_DEVICE(gpio), 0,
                            qdev_get_gpio_in(ams->platform.intc_dev, 2));
 
-        if (desc->i2c_sda_gpio) {
+        if (mdesc->i2c_sda_gpio) {
             DeviceState *i2c_bridge =
                 sysbus_create_simple(TYPE_GPIO_I2C, -1, NULL);
             I2CBus *i2c_bus =
                 I2C_BUS(qdev_get_child_bus(i2c_bridge, "i2c"));
 
-            qdev_connect_gpio_out(gpio, desc->i2c_sda_gpio,
+            qdev_connect_gpio_out(gpio, mdesc->i2c_sda_gpio,
                                   qdev_get_gpio_in(i2c_bridge, 0));
-            qdev_connect_gpio_out(gpio, desc->i2c_scl_gpio,
+            qdev_connect_gpio_out(gpio, mdesc->i2c_scl_gpio,
                                   qdev_get_gpio_in(i2c_bridge, 1));
             qdev_connect_gpio_out(i2c_bridge, 0,
-                                  qdev_get_gpio_in(gpio, desc->i2c_sda_gpio));
+                                  qdev_get_gpio_in(gpio, mdesc->i2c_sda_gpio));
 
             /* PT7C4337 (DS1337) at 0x68: reads return the host clock. */
             I2CSlave *rtc = i2c_slave_new("pt7c4337", 0x68);
@@ -231,8 +229,8 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
     {
         DeviceState *sw = qdev_new(TYPE_ATH79_ETH);
         ATH79EthState *swstate;
-        qdev_prop_set_uint8(sw, "family", desc->switch_family);
-        qdev_prop_set_uint8(sw, "cpu-port", desc->cpu_port_id);
+        qdev_prop_set_uint8(sw, "family", mdesc->switch_family);
+        qdev_prop_set_uint8(sw, "cpu-port", mdesc->cpu_port_id);
 
         /* Panel ports 1..N (WAN, LAN1-4), in hardware order. */
         {
@@ -240,19 +238,19 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
             unsigned n_eps = 0;
 
             swstate = ATH79_ETH(sw);
-            for (unsigned i = 0; i < desc->num_panel_ports; i++) {
+            for (unsigned i = 0; i < mdesc->num_panel_ports; i++) {
                 eps[n_eps++] = (ArbatorNetEndpoint) {
                     .kind = ARBATOR_NET_ENDPOINT_SWITCH,
                     .core = &swstate->core,
-                    .port = desc->panel_ports[i],
+                    .port = mdesc->panel_ports[i],
                 };
             }
             arbator_net_bind(&ams->net_ports, eps, n_eps, &error_fatal);
         }
 
         sysbus_realize_and_unref(SYS_BUS_DEVICE(sw), &error_fatal);
-        if (desc->switch_mmio_base) {
-            sysbus_mmio_map(SYS_BUS_DEVICE(sw), 0, desc->switch_mmio_base);
+        if (mdesc->switch_mmio_base) {
+            sysbus_mmio_map(SYS_BUS_DEVICE(sw), 0, mdesc->switch_mmio_base);
         }
         sysbus_connect_irq(SYS_BUS_DEVICE(sw), 0,
                            qdev_get_gpio_in(ams->platform.intc_dev, 12));
@@ -265,31 +263,31 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
             arbator_create_uart(serial_hd(0), 2,
                                 qdev_get_gpio_in(ams->platform.intc_dev, 3));
 
-        sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, desc->uart_base);
+        sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, mdesc->uart_base);
         ams->platform.uart_dev = uart;
     }
 
     /* WiFi (wmac) stub: keeps userspace probing from hanging */
-    if (desc->wifi_mmio_base) {
+    if (mdesc->wifi_mmio_base) {
         create_unimplemented_device("ath9k-wmac",
-                                    desc->wifi_mmio_base,
-                                    desc->wifi_mmio_size ?: 0x20000);
+                                    mdesc->wifi_mmio_base,
+                                    mdesc->wifi_mmio_size ?: 0x20000);
     }
 
     /* DDR PHY/tap controller (0x18107000-0x1811FFFF) inside the WiFi stub:
      * the bootloader polls tap status bit 1; 0xFF makes all bits read set. */
     {
-        memory_region_init_ram(&ams->ddr_tap, OBJECT(&ams->platform),
+        memory_region_init_ram(&ams->ath79.ddr_tap, OBJECT(&ams->platform),
                                "arbator.ddr-tap", 4 * KiB, &error_fatal);
-        memset(memory_region_get_ram_ptr(&ams->ddr_tap), 0xFF, 4 * KiB);
+        memset(memory_region_get_ram_ptr(&ams->ath79.ddr_tap), 0xFF, 4 * KiB);
         memory_region_add_subregion_overlap(get_system_memory(),
-                                            0x18107000, &ams->ddr_tap, 2);
+                                            0x18107000, &ams->ath79.ddr_tap, 2);
 
-        memory_region_init_ram(&ams->ddr_phy, OBJECT(&ams->platform),
+        memory_region_init_ram(&ams->ath79.ddr_phy, OBJECT(&ams->platform),
                                "arbator.ddr-phy", 64 * KiB, &error_fatal);
-        memset(memory_region_get_ram_ptr(&ams->ddr_phy), 0xFF, 64 * KiB);
+        memset(memory_region_get_ram_ptr(&ams->ath79.ddr_phy), 0xFF, 64 * KiB);
         memory_region_add_subregion_overlap(get_system_memory(),
-                                            0x18110000, &ams->ddr_phy, 2);
+                                            0x18110000, &ams->ath79.ddr_phy, 2);
     }
 
     /* GMAC0: MII busy flag (0x34) reads 0 so U-Boot's MDIO poll exits. */
@@ -317,7 +315,7 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
 
     /* Boot order: flash (m25p80), -kernel (ELF/uImage/raw), reset vector. */
 
-    if (machine->kernel_filename && !kernel_loaded) {
+    if (machine->kernel_filename) {
         uint64_t load_end = 0;
 
         if (arbator_load_kernel(machine, desc, &entry, &load_end) ==
@@ -330,8 +328,8 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
     }
 
     /* cpu_reset() clobbers PC after init; arbator_cpu_reset() sets it. */
-    arbator_loaderparams.kernel_entry = entry;
-    arbator_loaderparams.kernel_loaded = kernel_loaded;
+    ams->loader.kernel_entry = entry;
+    ams->loader.kernel_loaded = kernel_loaded;
 
     /* UHI boot args in low RAM: a0=2 (UHI magic), a1=argc, a2=argv,
      * a3=envp; the OpenWrt ar71xx kernel derefs NULL without them. */
@@ -354,27 +352,25 @@ void arbator_ath79_machine_init(ArbatorMachineCtx *ctx)
             desc->board_name ? desc->board_name : desc->name);
         uint32_t argv_buf[3], envp_buf[2];
 
-        physical_memory_write(boot_paddr, cmdline, strlen(cmdline) + 1);
-        physical_memory_write(boot_paddr + 0x100, board_env,
-                                  strlen(board_env) + 1);
+        arbator_boot_write(boot_paddr, cmdline, strlen(cmdline) + 1);
+        arbator_boot_write(boot_paddr + 0x100, board_env,
+                           strlen(board_env) + 1);
 
         /* Big-endian pointer arrays; fw_init_cmdline() copies argv[1]. */
         envp_buf[0] = cpu_to_be32(cpu_mips_phys_to_kseg0(NULL,
                                                          boot_paddr + 0x100));
         envp_buf[1] = 0;
-        physical_memory_write(boot_paddr + 0x200, envp_buf,
-                                  sizeof(envp_buf));
+        arbator_boot_write(boot_paddr + 0x200, envp_buf, sizeof(envp_buf));
 
         argv_buf[0] = cpu_to_be32(cpu_mips_phys_to_kseg0(NULL, boot_paddr));
         argv_buf[1] = cpu_to_be32(cpu_mips_phys_to_kseg0(NULL, boot_paddr));
         argv_buf[2] = 0;
-        physical_memory_write(boot_paddr + 0x210, argv_buf,
-                                  sizeof(argv_buf));
+        arbator_boot_write(boot_paddr + 0x210, argv_buf, sizeof(argv_buf));
 
-        arbator_loaderparams.fw_arg0 = 2;       /* argc */
-        arbator_loaderparams.fw_arg1 = boot_vaddr + 0x210;  /* argv */
-        arbator_loaderparams.fw_arg2 = boot_vaddr + 0x200;  /* envp */
-        arbator_loaderparams.fw_arg3 = 0;
+        ams->loader.fw_arg0 = 2;       /* argc */
+        ams->loader.fw_arg1 = boot_vaddr + 0x210;  /* argv */
+        ams->loader.fw_arg2 = boot_vaddr + 0x200;  /* envp */
+        ams->loader.fw_arg3 = 0;
     }
 
     if (!kernel_loaded) {

@@ -22,6 +22,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/sysbus.h"
 #include "hw/net/switch_core.h"
+#include "system/block-backend.h"
 
 /* ===================================================================
  * SoC type enumeration
@@ -126,22 +127,6 @@ bool arbator_net_bind(const ArbatorNetPorts *ports,
                       unsigned n_endpoints, Error **errp);
 
 /* ===================================================================
- * GPIO entry descriptor
- * =================================================================== */
-typedef enum {
-    ARBATOR_GPIO_FUNC_UNUSED  = 0,
-    ARBATOR_GPIO_FUNC_LED     = 1,
-    ARBATOR_GPIO_FUNC_BUTTON  = 2,
-} ArbatorGPIOFunc;
-
-typedef struct ArbatorGPIOEntry {
-    const char *name;
-    uint8_t     gpio_num;
-    bool        active_low;
-    ArbatorGPIOFunc  function;
-} ArbatorGPIOEntry;
-
-/* ===================================================================
  * Platform descriptor (compile-time constant)
  * =================================================================== */
 typedef struct ArbatorPlatformDesc {
@@ -161,34 +146,11 @@ typedef struct ArbatorPlatformDesc {
     const ArbatorFlashPartition *partitions;
     uint8_t     num_partitions;
 
-    /*
-     * Switch family.  Kept as an opaque int so the framework stays
-     * architecture-neutral; the per-arch machine interprets it (e.g.
-     * as an ATH79EthFamily on MIPS).
-     */
-    int         switch_family;
-    uint32_t    switch_mmio_base;
-    uint8_t     num_ports;
-    uint8_t     cpu_port_id;
-
-    /* Switch port id of each panel port, in hardware panel order. */
-    const uint8_t   *panel_ports;
-    uint8_t         num_panel_ports;
-
-    const ArbatorGPIOEntry *gpio_entries;
-    uint8_t         num_gpio_entries;
-
-    hwaddr          uart_base;
-
-    uint32_t        wifi_mmio_base;   /* 0 = no WiFi stub */
-    uint32_t        wifi_mmio_size;
-
     hwaddr          kernel_load_addr; /* physical addr for raw kernel load */
 
+    const char      *default_cmdline; /* used when no -append is given */
     const char      *cmdline_extra; /* appended to kernel command line */
-
-    uint8_t         i2c_sda_gpio;   /* 0 = no I2C bus via GPIO bit-bang */
-    uint8_t         i2c_scl_gpio;
+    const char      *bootargs_extra; /* appended after kernel cmdline args */
 } ArbatorPlatformDesc;
 
 /* ===================================================================
@@ -197,6 +159,34 @@ typedef struct ArbatorPlatformDesc {
 void arbator_platform_register(const ArbatorPlatformDesc *desc);
 const ArbatorPlatformDesc *arbator_platform_lookup(const char *name);
 void arbator_platform_list(void);
+
+/* Resolve the machine's "model" property, handling "list" and exiting with
+ * a diagnostic when no model is set or the name is unknown. */
+const ArbatorPlatformDesc *arbator_platform_require(const char *model);
+
+/* Add a string machine property backed by a char * field at @offset. */
+void arbator_platform_add_str_property(ObjectClass *oc, const char *name,
+                                       ptrdiff_t offset,
+                                       const char *description);
+
+/* ===================================================================
+ * Flash image helpers
+ *
+ * Every arbator machine takes the same "-M ...,flash=<path>" property: a
+ * writable raw image of the board's whole flash chip.
+ * =================================================================== */
+
+/*
+ * Open a flash image as a raw block backend.  The explicit format avoids
+ * probing, which would otherwise make the block layer reject writes to the
+ * first 512 bytes (the flash bootloader area).
+ *
+ * arbator_flash_attach() opens the image, attaches it to @dev's drive
+ * property and returns the backend now owned by the device.  The temporary
+ * backend created while opening is released, so no extra backend leaks.
+ */
+BlockBackend *arbator_flash_attach(DeviceState *dev, const char *prop,
+                                   const char *path, Error **errp);
 
 /* ===================================================================
  * LZMA / kernel-buffer load helpers
@@ -227,15 +217,15 @@ uint8_t *arbator_decompress_lzma(const uint8_t *lz, size_t in_size,
 #endif
 
 /*
- * Load a raw kernel/ELF image held in a memory buffer by spilling it to a
- * temporary file and reusing load_elf(), exactly like the -kernel path.
+ * Load a raw kernel/ELF image held in a memory buffer through load_elf().
  * translate_fn is the architecture's vaddr->phys mapping hook (NULL for
- * identity), e.g. cpu_mips_kseg0_to_phys on MIPS.  On success returns the
- * loaded byte count (>0) and fills the entry/low/high out parameters.
+ * identity); elf_machine/elf_data select the expected ELF ABI.  On success
+ * returns the loaded byte count (>0) and fills entry/low/high.
  */
 ssize_t arbator_load_kernel_buffer(const void *buf, size_t len,
                                    uint64_t (*translate_fn)(void *, uint64_t),
                                    void *translate_opaque,
+                                   uint16_t elf_machine, int elf_data,
                                    uint64_t *entry, uint64_t *low,
                                    uint64_t *high);
 

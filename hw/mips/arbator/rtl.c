@@ -36,6 +36,7 @@
 #include "system/memory.h"
 #include "exec/cpu-common.h"
 #include CONFIG_DEVICES
+#include "hw/arbator/arbator-boot.h"
 #include "hw/arbator/arbator-urm.h"
 #include "arbator.h"
 #include "arbator-internal.h"
@@ -60,8 +61,6 @@ static const struct {
     hwaddr      base;
     hwaddr      size;
 } rtl_mmio_stubs[] = {
-    { "rtl.gimr",       0x18003000, 0x20    },  /* GIMR/GISR/IRR0-3 */
-    { "rtl.tc",         0x18003100, 0x100   },  /* TC timer base */
     { "rtl.gmac1",      0x18014000, 0x2000  },
     { "rtl.gmac2",      0x18016000, 0x2000  },
     { "rtl.gpio",       0x1B000038, 0x40    },  /* rtk,gpio data regs */
@@ -79,13 +78,10 @@ static const struct {
  * mips_cm_probe() succeeds (Config3.CMGCR + mapped GCR), else INTC+TC0
  * registers none and jiffies stall.  Config3 is re-applied on reset. */
 #define RTL_GIC_BASE  0x1fbc0000
-#define RTL_GIC_SIZE  0x00020000
 #define RTL_GCR_BASE  0x1fbf8000
 
 /* UART level IRQ on GIC pin 23 (DTS shared int 23, = pin index). */
 #define RTL_UART_GIC_IRQ 23
-
-static DeviceState *rtl_gic_dev;
 
 static void rtl_cpu_gic_reset(void *opaque)
 {
@@ -119,12 +115,12 @@ static void rtl_freq_table_reset(void *opaque)
     stw_be_p(raw + 0x8, RTL_FREQ_SCLK);
     memset(raw + 0xa, 0, sizeof(raw) - 0xa);
 
-    physical_memory_write(RTL_FREQ_TABLE_PHYS, raw, sizeof(raw));
+    arbator_boot_write(RTL_FREQ_TABLE_PHYS, raw, sizeof(raw));
     cpu->env.active_tc.gpr[4] = RTL_FREQ_TABLE_VIRT;
 }
 
 /* Create/map GIC + GCR; VPs bind from first_cpu in realize. */
-static void rtl_gic_install(MachineState *machine)
+static DeviceState *rtl_gic_install(MachineState *machine)
 {
     unsigned int num_vp = machine->smp.cpus;
 
@@ -132,7 +128,6 @@ static void rtl_gic_install(MachineState *machine)
     object_property_set_uint(OBJECT(gic), "num-vp", num_vp, &error_fatal);
     object_property_set_uint(OBJECT(gic), "num-irq", 128, &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(gic), &error_fatal);
-    rtl_gic_dev = gic;
     MemoryRegion *gic_mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(gic), 0);
     memory_region_add_subregion(get_system_memory(), RTL_GIC_BASE, gic_mr);
 
@@ -142,6 +137,7 @@ static void rtl_gic_install(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(gcr), &error_fatal);
     MemoryRegion *gcr_mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(gcr), 0);
     memory_region_add_subregion(get_system_memory(), RTL_GCR_BASE, gcr_mr);
+    return gic;
 }
 
 /* U-Boot load target; MSDK stage1 runs PIC, so entry is its link address. */
@@ -165,8 +161,10 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
 {
     MachineState *machine = ctx->machine;
     const ArbatorPlatformDesc *desc = ctx->desc;
+    const ArbatorMipsPlatformDesc *mdesc = arbator_mips_desc(desc);
     ArbatorMachineState *ams = ARBATOR_MACHINE(machine);
     MIPSCPU *cpu;
+    DeviceState *gic;
 
     arbator_machine_prepare(ctx);
     cpu = ctx->cpu;
@@ -174,7 +172,7 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
     /* GIC/GCR + CMGCR bit, plus the stage1 frequency table read via a0. */
     qemu_register_reset(rtl_cpu_gic_reset, cpu);
     qemu_register_reset(rtl_freq_table_reset, cpu);
-    rtl_gic_install(machine);
+    gic = rtl_gic_install(machine);
 
     /* Legacy INTC + TC0 @ 0x18003000, cascaded to CPU IP2. */
     {
@@ -202,8 +200,8 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
     RTL9607CSwitchState *rtl_sw;
     {
         DeviceState *sw = qdev_new(TYPE_RTL9607C_SWITCH);
-        qdev_prop_set_uint8(sw, "num-ports", desc->num_ports);
-        qdev_prop_set_uint8(sw, "cpu-port-id", desc->cpu_port_id);
+        qdev_prop_set_uint8(sw, "num-ports", mdesc->num_ports);
+        qdev_prop_set_uint8(sw, "cpu-port-id", mdesc->cpu_port_id);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(sw), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(sw), 0, RTL_SW_BASE);
         rtl_sw = RTL9607C_SWITCH(sw);
@@ -213,11 +211,11 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
             ArbatorNetEndpoint eps[ARBATOR_NET_MAX_PORTS];
             unsigned n_eps = 0;
 
-            for (unsigned i = 0; i < desc->num_panel_ports; i++) {
+            for (unsigned i = 0; i < mdesc->num_panel_ports; i++) {
                 eps[n_eps++] = (ArbatorNetEndpoint) {
                     .kind = ARBATOR_NET_ENDPOINT_SWITCH,
                     .core = &rtl_sw->core,
-                    .port = desc->panel_ports[i],
+                    .port = mdesc->panel_ports[i],
                 };
             }
             arbator_net_bind(&ams->net_ports, eps, n_eps, &error_fatal);
@@ -231,13 +229,13 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
             SwitchCorePort *p = &rtl_sw->core.ports[i];
             p->enabled   = true;
             p->link_up   = true;
-            p->stp_state = 4;   /* STP forwarding */
+            p->stp_state = SWITCH_CORE_STP_FORWARDING;
         }
 
-        fprintf(stderr, "RTL: switch MIIM emulation on; "
-                "I2C ctrl + pt7c4337 RTC (0x68); "
-                "forwarding core: %u ports (CPU port %u)\n",
-                rtl_sw->core.num_ports, rtl_sw->core.cpu_port_id);
+        info_report("RTL: switch MIIM emulation on; "
+                    "I2C ctrl + pt7c4337 RTC (0x68); "
+                    "forwarding core: %u ports (CPU port %u)",
+                    rtl_sw->core.num_ports, rtl_sw->core.cpu_port_id);
     }
 
     /* RTL8686 GMAC0 = switch CPU port; IRQ -> GIC shared 36. */
@@ -247,7 +245,7 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(gmac), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(gmac), 0, RTL_GMAC0_BASE);
         sysbus_connect_irq(SYS_BUS_DEVICE(gmac), 0,
-                           qdev_get_gpio_in(rtl_gic_dev, RTL_GMAC0_GIC_IRQ));
+                           qdev_get_gpio_in(gic, RTL_GMAC0_GIC_IRQ));
 
         gs = RTL8686_GMAC(gmac);
         gs->switch_core = &rtl_sw->core;
@@ -260,10 +258,10 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
     {
         DeviceState *uart =
             arbator_create_uart(serial_hd(0), 2,
-                                qdev_get_gpio_in(rtl_gic_dev,
+                                qdev_get_gpio_in(gic,
                                                  RTL_UART_GIC_IRQ));
 
-        sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, desc->uart_base);
+        sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, mdesc->uart_base);
         ams->platform.uart_dev = uart;
     }
 
@@ -296,9 +294,9 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
             SSIBus *bus = (SSIBus *)qdev_get_child_bus(DEVICE(spi_dev), "ssi");
             DeviceState *flash = qdev_new("gd25q127c");
             if (ams->flash_image) {
-                BlockBackend *blk = blk_new_open(ams->flash_image, NULL, NULL,
-                                                 BDRV_O_RDWR, &error_fatal);
-                qdev_prop_set_drive_err(flash, "drive", blk, &error_fatal);
+                BlockBackend *blk = arbator_flash_attach(flash, "drive",
+                                                         ams->flash_image,
+                                                         &error_fatal);
 
                 /* Copy the kernel uImage into k0 before realize: realize
                  * snapshots the backend, avoiding slow SPI page programs. */
@@ -315,7 +313,7 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
                     }
                     if (RTL_KERNEL_LOAD_PHYS + ksz >
                         RTL_FLASH_MM_BASE + RTL_OTTO_SPI_PHYSMAP_SIZE) {
-                        error_report("Kernel uImage too large for RAM");
+                        error_report("Kernel uImage too large for flash window");
                         exit(EXIT_FAILURE);
                     }
                     if (blk_pwrite(blk, RTL_KERNEL_LOAD_PHYS - RTL_FLASH_MM_BASE,
@@ -360,14 +358,14 @@ void arbator_rtl_machine_init(ArbatorMachineCtx *ctx)
             error_report("U-Boot image too large for RAM");
             exit(EXIT_FAILURE);
         }
-        physical_memory_write(RTL_UBOOT_LOAD_PHYS, buf, fsz);
-        arbator_loaderparams.uboot_entry  = RTL_UBOOT_ENTRY;
-        arbator_loaderparams.uboot_loaded = true;
+        arbator_boot_write(RTL_UBOOT_LOAD_PHYS, buf, fsz);
+        ams->loader.uboot_entry  = RTL_UBOOT_ENTRY;
+        ams->loader.uboot_loaded = true;
         info_report("RTL: loaded U-Boot (%zu bytes) at phys 0x%" PRIx64,
                     fsz, (uint64_t)RTL_UBOOT_LOAD_PHYS);
     }
 
-    if (!arbator_loaderparams.uboot_loaded) {
+    if (!ams->loader.uboot_loaded) {
         error_report("tl-ac100-v6 requires the decompressed U-Boot image "
                      "via '-M arbator,uboot=<file>'");
         exit(EXIT_FAILURE);

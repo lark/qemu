@@ -31,6 +31,7 @@
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
+#include "octeon-internal.h"
 
 /* ==================== Platform descriptors ==================== */
 
@@ -56,63 +57,34 @@ static const ArbatorFlashPartition tl_ac100_v3_parts[] = {
 
 static const uint8_t tl_ac100_v3_panel_ports[] = { 1, 2, 3, 4, 5 };
 
-static const ArbatorGPIOEntry tl_ac100_v3_gpio[] = {
-    { .name = "led_power",    .gpio_num = 11, .active_low = false,
-      .function = ARBATOR_GPIO_FUNC_LED },
-    { .name = "led_sys",      .gpio_num = 12, .active_low = false,
-      .function = ARBATOR_GPIO_FUNC_LED },
-    { .name = "led_wan",      .gpio_num = 3,  .active_low = false,
-      .function = ARBATOR_GPIO_FUNC_LED },
-    { .name = "led_lan1",     .gpio_num = 4,  .active_low = false,
-      .function = ARBATOR_GPIO_FUNC_LED },
-    { .name = "led_lan2",     .gpio_num = 5,  .active_low = false,
-      .function = ARBATOR_GPIO_FUNC_LED },
-    { .name = "led_lan3",     .gpio_num = 6,  .active_low = false,
-      .function = ARBATOR_GPIO_FUNC_LED },
-    { .name = "led_lan4",     .gpio_num = 7,  .active_low = false,
-      .function = ARBATOR_GPIO_FUNC_LED },
-    { .name = "reset_button", .gpio_num = 1,  .active_low = true,
-      .function = ARBATOR_GPIO_FUNC_BUTTON },
-};
-
-static const ArbatorPlatformDesc platform_tl_ac100_v3 = {
-    .name           = "tl-ac100-v3",
-    .board_name     = "TL-AC100V3",
-    .compatible     = "tplink,tl-ac100-v3",
-    .vendor         = "TP-Link",
-    .model          = "TL-AC100 v3.0",
-
-    .soc_type       = SOC_QCA9561,
-    .cpu_model      = "74Kf",
-    .cpu_freq_hz    = 775000000,
-
-    .ram_size_mb    = 128,
-
-    .flash_size_mb  = 16,
-    .partitions     = tl_ac100_v3_parts,
-    .num_partitions = ARRAY_SIZE(tl_ac100_v3_parts),
-
+static const ArbatorMipsPlatformDesc platform_tl_ac100_v3 = {
+    .base = {
+        .name           = "tl-ac100-v3",
+        .board_name     = "TL-AC100V3",
+        .compatible     = "tplink,tl-ac100-v3",
+        .vendor         = "TP-Link",
+        .model          = "TL-AC100 v3.0",
+        .soc_type       = SOC_QCA9561,
+        .cpu_model      = "74Kf",
+        .cpu_freq_hz    = 775000000,
+        .ram_size_mb    = 128,
+        .flash_size_mb  = 16,
+        .partitions     = tl_ac100_v3_parts,
+        .num_partitions = ARRAY_SIZE(tl_ac100_v3_parts),
+        .kernel_load_addr = 0x80060000,
+        .cmdline_extra  = "mtdparts=spi0.0:256k(u-boot)ro,1536k(kernel),"
+                          "10880k(rootfs),3648k(backup),64k(art)ro "
+                          "root=31:02 rootfstype=squashfs",
+    },
     .switch_family    = ATH79_ETH_S17,
     .switch_mmio_base = 0,   /* accessed via GMAC0 MDIO, not direct MMIO */
     .num_ports        = 6,
     .cpu_port_id      = 0,
-
     .panel_ports     = tl_ac100_v3_panel_ports,
     .num_panel_ports = ARRAY_SIZE(tl_ac100_v3_panel_ports),
-
-    .gpio_entries     = tl_ac100_v3_gpio,
-    .num_gpio_entries = ARRAY_SIZE(tl_ac100_v3_gpio),
-
     .uart_base     = 0x18020000,
-
     .wifi_mmio_base = 0x18100000,
     .wifi_mmio_size = 0x20000,
-
-    .kernel_load_addr = 0x80060000,
-    .cmdline_extra  = "mtdparts=spi0.0:256k(u-boot)ro,1536k(kernel),"
-                      "10880k(rootfs),3648k(backup),64k(art)ro "
-                      "root=31:02 rootfstype=squashfs",
-
     .i2c_sda_gpio = 15,
     .i2c_scl_gpio = 14,
 };
@@ -129,36 +101,28 @@ static const ArbatorFlashPartition tl_r470tp_v6_parts[] = {
 
 static const uint8_t tl_r470tp_v6_panel_ports[] = { 1, 2, 3, 4, 5 };
 
-static const ArbatorPlatformDesc platform_tl_r470tp_v6 = {
-    .name           = "tl-r470tp-v6",
-    .compatible     = "tplink,tl-r470tp-v6",
-    .vendor         = "TP-Link",
-    .model          = "TL-R470T+ v6",
-
-    .soc_type       = SOC_QCA9533,
-    .cpu_model      = "24Kf",
-    .cpu_freq_hz    = 650000000,
-
-    .ram_size_mb    = 64,
-
-    .flash_size_mb  = 4,
-    .partitions     = tl_r470tp_v6_parts,
-    .num_partitions = ARRAY_SIZE(tl_r470tp_v6_parts),
-
+static const ArbatorMipsPlatformDesc platform_tl_r470tp_v6 = {
+    .base = {
+        .name           = "tl-r470tp-v6",
+        .compatible     = "tplink,tl-r470tp-v6",
+        .vendor         = "TP-Link",
+        .model          = "TL-R470T+ v6",
+        .soc_type       = SOC_QCA9533,
+        .cpu_model      = "24Kf",
+        .cpu_freq_hz    = 650000000,
+        .ram_size_mb    = 64,
+        .flash_size_mb  = 4,
+        .partitions     = tl_r470tp_v6_parts,
+        .num_partitions = ARRAY_SIZE(tl_r470tp_v6_parts),
+        .kernel_load_addr = 0x80060000,
+    },
     .switch_family    = ATH79_ETH_AR8229,
     .switch_mmio_base = 0x00000000,
     .num_ports        = 6,
     .cpu_port_id      = 0,
-
     .panel_ports     = tl_r470tp_v6_panel_ports,
     .num_panel_ports = ARRAY_SIZE(tl_r470tp_v6_panel_ports),
-
-    .gpio_entries     = NULL,
-    .num_gpio_entries = 0,
-
     .uart_base     = 0x18020000,
-
-    .kernel_load_addr = 0x80060000,
 };
 
 /* --- TP-Link TL-AC100 v6 (Realtek RTL8198D); init path in rtl.c --- */
@@ -189,53 +153,43 @@ static const uint8_t tl_ac100_v6_panel_ports[] = {
     3,   /* port5 -> eth0.2 */
 };
 
-static const ArbatorPlatformDesc platform_tl_ac100_v6 = {
-    .name           = "tl-ac100-v6",
-    .compatible     = "tplink,tl-ac100-v6",
-    .vendor         = "TP-Link",
-    .model          = "TL-AC100 v6.0",
-
-    .soc_type       = SOC_RTL8198D,
-    /* RTL8198D is a MIPS interAptiv (MIPS32r2) core.  QEMU's "I7200"
-     * model is MIPS32R6+NanoMIPS and raises a reserved instruction on
-     * U-Boot's R2 code, so use "34Kf" (MIPS32r2 + DSP). */
-    .cpu_model      = "34Kf",
-    /* Real CPU is 900 MHz; the CP0 Count timer runs at cpuclk * CCRes
-     * (34Kf: 2) = 1800 MHz, which matches the timebase U-Boot's
-     * get_timer() assumes (1e6*freq/2), so its autoboot countdown runs
-     * at 1 s/digit instead of ~9x slow. */
-    .cpu_freq_hz    = 900000000,
-
-    /* SiP DRAM is 256 MiB, which keeps the GIC and the peripherals
-     * (>0x10000000) clear of RAM so their MMIO is reachable.  U-Boot
-     * loads the kernel at phys 0x14080000, above that DRAM window. */
-    .ram_size_mb    = 256,
-
-    .flash_size_mb  = 16,
-    .partitions     = tl_ac100_v6_parts,
-    .num_partitions = ARRAY_SIZE(tl_ac100_v6_parts),
-
-    /* RTL8198D has the internal Realtek RTL9607C switch; num_ports
-     * covers the physical ports the kernel's dev_port_mapping refers to
-     * (0-9).  cpu_port_id is the GMAC0 CPU port: physical port 5 never
-     * appears in the boot-log tx_portmask table (0,1,2,3,6,7,8,9 do),
-     * so it is the CPU/upstream port.  The 8021qVlan script's CPU_PORT=0
-     * is a logical configuration port, not physical port 0. */
+static const ArbatorMipsPlatformDesc platform_tl_ac100_v6 = {
+    .base = {
+        .name           = "tl-ac100-v6",
+        .compatible     = "tplink,tl-ac100-v6",
+        .vendor         = "TP-Link",
+        .model          = "TL-AC100 v6.0",
+        .soc_type       = SOC_RTL8198D,
+        /* RTL8198D is a MIPS interAptiv (MIPS32r2) core.  QEMU's "I7200"
+         * model is MIPS32R6+NanoMIPS and raises a reserved instruction on
+         * U-Boot's R2 code, so use "34Kf" (MIPS32r2 + DSP). */
+        .cpu_model      = "34Kf",
+        /* Real CPU is 900 MHz; the CP0 Count timer runs at cpuclk * CCRes
+         * (34Kf: 2) = 1800 MHz, which matches the timebase U-Boot's
+         * get_timer() assumes (1e6*freq/2), so its autoboot countdown runs
+         * at 1 s/digit instead of ~9x slow. */
+        .cpu_freq_hz    = 900000000,
+        /* SiP DRAM is 256 MiB, which keeps the GIC and the peripherals
+         * (>0x10000000) clear of RAM so their MMIO is reachable.  U-Boot
+         * loads the kernel at phys 0x14080000, above that DRAM window. */
+        .ram_size_mb    = 256,
+        .flash_size_mb  = 16,
+        .partitions     = tl_ac100_v6_parts,
+        .num_partitions = ARRAY_SIZE(tl_ac100_v6_parts),
+        .kernel_load_addr = 0x80010000,
+        .cmdline_extra  = "console=ttyS0,115200",
+    },
+    /* RTL8198D has the internal Realtek RTL9607C switch; num_ports covers
+     * the physical ports the kernel's dev_port_mapping refers to (0-9).
+     * cpu_port_id is the GMAC0 CPU port: physical port 5 never appears in
+     * the boot-log tx_portmask table (0,1,2,3,6,7,8,9 do). */
     .switch_family    = ATH79_ETH_S17,
     .switch_mmio_base = 0,
     .num_ports        = 10,
     .cpu_port_id      = 5,
-
     .panel_ports     = tl_ac100_v6_panel_ports,
     .num_panel_ports = ARRAY_SIZE(tl_ac100_v6_panel_ports),
-
-    .gpio_entries     = NULL,
-    .num_gpio_entries = 0,
-
     .uart_base     = 0x18002000,
-
-    .kernel_load_addr = 0x80010000,
-    .cmdline_extra  = "console=ttyS0,115200",
 };
 
 /* --- H3C MiniGR1B0 (MiniGR60 -> "h3c-mini-m60") --- */
@@ -253,35 +207,43 @@ static const ArbatorFlashPartition h3c_mini_m60_parts[] = {
       .read_only = false },
 };
 
-static const ArbatorPlatformDesc platform_h3c_mini_m60 = {
-    .name           = "h3c-mini-m60",
-    .compatible     = "h3c,mini-gr60",
-    .vendor         = "H3C",
-    .model          = "MiniGR1B0 (MiniGR60)",
-
-    .soc_type       = SOC_OCTEON_CN30XX,
-    /* Initial Octeon guess; firmware PRId probing later identifies the
-     * CN71xx family. */
-    .cpu_model      = "Octeon68XX",
-    .cpu_freq_hz    = 800000000,
-
-    .ram_size_mb    = 256,
-
-    .flash_size_mb  = 16,
-    .partitions     = h3c_mini_m60_parts,
-    .num_partitions = ARRAY_SIZE(h3c_mini_m60_parts),
-
-    .gpio_entries     = NULL,
-    .num_gpio_entries = 0,
-
+static const ArbatorMipsPlatformDesc platform_h3c_mini_m60 = {
+    .base = {
+        .name           = "h3c-mini-m60",
+        .compatible     = "h3c,mini-gr60",
+        .vendor         = "H3C",
+        .model          = "MiniGR1B0 (MiniGR60)",
+        .soc_type       = SOC_OCTEON_CN30XX,
+        /* Initial Octeon guess; firmware PRId probing later identifies the
+         * CN71xx family. */
+        .cpu_model      = "Octeon68XX",
+        .cpu_freq_hz    = 800000000,
+        .ram_size_mb    = 256,
+        .flash_size_mb  = 16,
+        .partitions     = h3c_mini_m60_parts,
+        .num_partitions = ARRAY_SIZE(h3c_mini_m60_parts),
+        .kernel_load_addr = 0xFFFFFFFF80100000, /* MIPS64 kseg0 placeholder */
+        .default_cmdline = "loglevel=3 console=ttyS0,115200 "
+                           "root=/dev/mtdblock7 rootfstype=squashfs",
+        /* H3C factory parameters parsed by analyze_kernel_arg() and the mtdparts
+         * table expected by divide_kernel_rootfs(). */
+        .cmdline_extra   = "kernel_arg_ver=2 productname=M60 "
+                           "HW_VER=MiniGR1B0V100D012 HW_BOT_VER=MiniGR1B0V100R010 "
+                           "MAC_ADDR=0c:1d:c0:00:11:22",
+        .bootargs_extra  = "mtdparts=s25fl010:384k(boot0),256k(boot),"
+                           "64k(manu-data),64k(ART),64k(exp-save),"
+                           "64k(boot-ker-com),13440k(kernel-rootfs),2048k(jffs2),"
+                           "16384k(tail)",
+    },
     .uart_base     = 0x0001180000000800, /* MIO_UART0 (16550, regshift=3) */
-
-    .kernel_load_addr = 0xFFFFFFFF80100000, /* MIPS64 kseg0 placeholder */
 };
 
-/* ========== Shared loader parameters + CPU reset handler ========== */
-ArbatorLoaderParams arbator_loaderparams;
+/* Octeon BIST seed and mask-BootROM entry addresses. */
+#define OCT_CACHEERR_SEED     0x7f7f0000000000ULL
+#define OCT_STAGE1_STUB_VA    0xffffffffc1000000ULL
+#define OCT_STAGE1_LOADER_VA  0xffffffffc0000000ULL
 
+/* ========== Shared loader parameters + CPU reset handler ========== */
 static void arbator_mips_mt_config(MIPSCPU *cpu);
 
 static void arbator_cpu_reset(void *opaque)
@@ -289,48 +251,49 @@ static void arbator_cpu_reset(void *opaque)
     MIPSCPU *cpu = opaque;
     CPUMIPSState *env = &cpu->env;
     CPUState *cs = CPU(cpu);
+    ArbatorLoaderParams *lp = &ARBATOR_MACHINE(qdev_get_machine())->loader;
 
     cpu_reset(cs);
 
-    /* Firmware BIST (octeon_bist.c) needs CP0 CacheErr ($27,sel0) bits
-     * [55:40] == 0x7f7f; QEMU hard-codes 0, which makes it report
-     * "BIST FAILURE: COP0_ICACHEERR_REG".  Seed the CN61xx post-BIST value. */
-    env->CP0_CacheErr = 0x7f7f0000000000ULL;
+    /* Octeon firmware BIST checks CP0 CacheErr bits [55:40] == 0x7f7f; seed
+     * the post-BIST value. */
+    if (env->insn_flags & INSN_OCTEON) {
+        env->CP0_CacheErr = OCT_CACHEERR_SEED;
+    }
 
     /* Advertise the configured VPE/TC count to the kernel via MVPConf0. */
     arbator_mips_mt_config(cpu);
 
     if (cs->cpu_index == 0) {
-        if (arbator_loaderparams.uboot_loaded) {
+        if (lp->uboot_loaded) {
             env->CP0_Status &= ~((1 << CP0St_BEV) | (1 << CP0St_ERL));
-            env->active_tc.PC = (target_ulong)arbator_loaderparams.uboot_entry;
+            env->active_tc.PC = (target_ulong)lp->uboot_entry;
             return;
         }
 
-        if (arbator_loaderparams.kernel_loaded) {
+        if (lp->kernel_loaded) {
             env->CP0_Status &= ~((1 << CP0St_BEV) | (1 << CP0St_ERL));
-            env->active_tc.PC = (target_ulong)arbator_loaderparams.kernel_entry;
+            env->active_tc.PC = (target_ulong)lp->kernel_entry;
 
             /* UHI boot protocol: a0=2, a1=argc, a2=argv, a3=envp */
-            env->active_tc.gpr[4] = arbator_loaderparams.fw_arg0;
-            env->active_tc.gpr[5] = arbator_loaderparams.fw_arg1;
-            env->active_tc.gpr[6] = arbator_loaderparams.fw_arg2;
-            env->active_tc.gpr[7] = arbator_loaderparams.fw_arg3;
+            env->active_tc.gpr[4] = lp->fw_arg0;
+            env->active_tc.gpr[5] = lp->fw_arg1;
+            env->active_tc.gpr[6] = lp->fw_arg2;
+            env->active_tc.gpr[7] = lp->fw_arg3;
 
             /* Required: the "neither uboot nor -kernel" fallback below
              * would otherwise overwrite the entry with the stage-1 PC. */
             return;
         }
 
-        /* Neither uboot= nor -kernel: the on-chip mask BootROM at the reset
-         * vector 0xffffffffbfc00000 stages the stage-1 stub (-> c100 L2
-         * scratch alias, phys 0x1ff00000) and the stage-1.5 loader (-> win1,
-         * phys 0x01000000), sets a0 to the loader entry and jumps to the
-         * stub.  Both regions are already staged and the stub ends with
-         * `jr a0`; Octeon has no SPI-flash XIP at 0x1fc00000. */
-        env->active_tc.PC = 0xffffffffc1000000ULL;      /* stage-1 stub (c100) */
-        env->active_tc.gpr[4] = 0xffffffffc0000000ULL;  /* a0 = stage-1.5 entry */
-        env->CP0_Status &= ~(1 << CP0St_BEV);        /* stub re-clear is fine */
+        if (env->insn_flags & INSN_OCTEON) {
+            /* The mask BootROM stages the stage-1 stub and stage-1.5 loader
+             * into win1 (phys 0x01000000), sets a0 to the loader entry and
+             * jumps to the stub, which ends with `jr a0`. */
+            env->active_tc.PC = OCT_STAGE1_STUB_VA;
+            env->active_tc.gpr[4] = OCT_STAGE1_LOADER_VA;
+            env->CP0_Status &= ~(1 << CP0St_BEV);
+        }
     }
 
     /* SMP on OCTEON: the CPU model carries no ASE_MT, so generic MIPS
@@ -349,12 +312,12 @@ static void arbator_cpu_reset(void *opaque)
              *
              * The main core releases CPU1 by writing cvmx_boot_vector[1]
              * (phys 0x820) and raising a CIU NMI (phys 0x1070000000718, see
-             * oct_ciu_write); the NMI hook unhalts us.
+             * oct_ciu_write); the NMI hook unhalts the core.
              *
              * HWREna bit 0 must be set: the entry reads the core id with
              * `rdhwr v0,$0` and no firmware ran to enable it (EXCP_RI). */
             env->CP0_HWREna |= 1;
-            env->active_tc.PC = 0xffffffff80588cfcULL; /* octeon_hotplug_entry */
+            env->active_tc.PC = OCT_H3C_PTR;
             /* rr/MTTCG: cpu_can_run does not gate on halted, so the core
              * simply spins in octeon_spin_wait_boot. */
             cs->halted = 0;
@@ -498,6 +461,9 @@ ArbatorKernelFormat arbator_load_kernel(MachineState *ms,
     return ARBATOR_KERNEL_NONE;
 }
 
+/* Create and realize a serial-mm UART.  The returned device is owned by the
+ * QOM/sysbus tree; the caller maps its MMIO region 0 and may keep the pointer
+ * for later wiring. */
 DeviceState *arbator_create_uart(Chardev *chr, unsigned regshift, qemu_irq irq)
 {
     DeviceState *uart = qdev_new(TYPE_SERIAL_MM);
@@ -578,28 +544,8 @@ static const TypeInfo arbator_platform_type_info = {
 static void arbator_machine_init(MachineState *machine)
 {
     ArbatorMachineState *ams = ARBATOR_MACHINE(machine);
-    const ArbatorPlatformDesc *desc;
-    uint64_t ram_bytes;
-
-    if (!ams->model) {
-        error_report("No platform model specified. "
-                     "Use '-M arbator,model=<name>'");
-        error_report("Use '-M arbator,model=list' to see available models.");
-        exit(EXIT_FAILURE);
-    }
-
-    if (g_strcmp0(ams->model, "list") == 0) {
-        arbator_platform_list();
-        exit(EXIT_SUCCESS);
-    }
-
-    desc = arbator_platform_lookup(ams->model);
-    if (!desc) {
-        error_report("Unknown platform model: '%s'", ams->model);
-        arbator_platform_list();
-        exit(EXIT_FAILURE);
-    }
-    ram_bytes = (uint64_t)desc->ram_size_mb * MiB;
+    const ArbatorPlatformDesc *desc = arbator_platform_require(ams->model);
+    uint64_t ram_bytes = (uint64_t)desc->ram_size_mb * MiB;
 
     if (ams->urm && !arbator_urm_enable()) {
         error_report("URM requested, but this QEMU build has no "
@@ -648,56 +594,16 @@ static void arbator_machine_init(MachineState *machine)
     }
 }
 
-static char *arbator_get_model(Object *obj, Error **errp)
+static bool arbator_get_use_bootloader(Object *obj, Error **errp)
 {
     ArbatorMachineState *ams = ARBATOR_MACHINE(obj);
-    return g_strdup(ams->model ?: "");
+    return ams->use_bootloader;
 }
 
-static void arbator_set_model(Object *obj, const char *value, Error **errp)
+static void arbator_set_use_bootloader(Object *obj, bool value, Error **errp)
 {
     ArbatorMachineState *ams = ARBATOR_MACHINE(obj);
-    g_free(ams->model);
-    ams->model = g_strdup(value);
-}
-
-static char *arbator_get_flash(Object *obj, Error **errp)
-{
-    ArbatorMachineState *ams = ARBATOR_MACHINE(obj);
-    return g_strdup(ams->flash_image ?: "");
-}
-
-static void arbator_set_flash(Object *obj, const char *value, Error **errp)
-{
-    ArbatorMachineState *ams = ARBATOR_MACHINE(obj);
-    g_free(ams->flash_image);
-    ams->flash_image = g_strdup(value);
-}
-
-static char *arbator_get_uboot(Object *obj, Error **errp)
-{
-    ArbatorMachineState *ams = ARBATOR_MACHINE(obj);
-    return g_strdup(ams->uboot_image ?: "");
-}
-
-static void arbator_set_uboot(Object *obj, const char *value, Error **errp)
-{
-    ArbatorMachineState *ams = ARBATOR_MACHINE(obj);
-    g_free(ams->uboot_image);
-    ams->uboot_image = g_strdup(value);
-}
-
-static char *arbator_get_cmdline(Object *obj, Error **errp)
-{
-    ArbatorMachineState *ams = ARBATOR_MACHINE(obj);
-    return g_strdup(ams->cmdline ?: "");
-}
-
-static void arbator_set_cmdline(Object *obj, const char *value, Error **errp)
-{
-    ArbatorMachineState *ams = ARBATOR_MACHINE(obj);
-    g_free(ams->cmdline);
-    ams->cmdline = g_strdup(value);
+    ams->use_bootloader = value;
 }
 
 static bool arbator_get_urm(Object *obj, Error **errp)
@@ -718,36 +624,36 @@ static void arbator_machine_class_init(ObjectClass *oc, const void *data)
 
     mc->desc = "Arbator - a router board emulator";
     mc->init = arbator_machine_init;
-    mc->max_cpus = 2;   /* RTL8198D dual VPE */
+    mc->max_cpus = 2;
     mc->min_cpus = 1;
     mc->default_cpus = 1;
     /* Board RAM size is applied after the model descriptor is known. */
     mc->default_ram_size = 0;
     mc->default_ram_id = "arbator.ram";
 
-    object_class_property_add_str(oc, "model",
-                                  arbator_get_model,
-                                  arbator_set_model);
-    object_class_property_set_description(oc, "model",
-                                          "Platform model name");
+    arbator_platform_add_str_property(oc, "model",
+                                      offsetof(ArbatorMachineState, model),
+                                      "Platform model name");
+    arbator_platform_add_str_property(oc, "cmdline",
+                                      offsetof(ArbatorMachineState, cmdline),
+                                      "Kernel command line (Octeon)");
+    arbator_platform_add_str_property(oc, "flash",
+                                      offsetof(ArbatorMachineState,
+                                               flash_image),
+                                      "Flash image file to load");
 
-    object_class_property_add_str(oc, "cmdline",
-                                  arbator_get_cmdline,
-                                  arbator_set_cmdline);
-    object_class_property_set_description(oc, "cmdline",
-                                          "Kernel command line (Octeon)");
+    object_class_property_add_bool(oc, "use-bootloader",
+                                   arbator_get_use_bootloader,
+                                   arbator_set_use_bootloader);
+    object_class_property_set_description(oc, "use-bootloader",
+                                          "Boot the on-flash bootloader "
+                                          "instead of the flash kernel "
+                                          "(Octeon; default false)");
 
-    object_class_property_add_str(oc, "flash",
-                                  arbator_get_flash,
-                                  arbator_set_flash);
-    object_class_property_set_description(oc, "flash",
-                                          "Flash image file to load");
-
-    object_class_property_add_str(oc, "uboot",
-                                  arbator_get_uboot,
-                                  arbator_set_uboot);
-    object_class_property_set_description(oc, "uboot",
-                                          "Decompressed U-Boot image (RTL SoCs)");
+    arbator_platform_add_str_property(oc, "uboot",
+                                      offsetof(ArbatorMachineState,
+                                               uboot_image),
+                                      "Decompressed U-Boot image (RTL SoCs)");
 
     object_class_property_add_bool(oc, "urm",
                                    arbator_get_urm,
@@ -772,10 +678,10 @@ static void arbator_register_types(void)
     type_register_static(&arbator_platform_type_info);
     type_register_static(&arbator_machine_type_info);
 
-    arbator_platform_register(&platform_tl_ac100_v3);
-    arbator_platform_register(&platform_tl_r470tp_v6);
-    arbator_platform_register(&platform_tl_ac100_v6);
-    arbator_platform_register(&platform_h3c_mini_m60);
+    arbator_platform_register(&platform_tl_ac100_v3.base);
+    arbator_platform_register(&platform_tl_r470tp_v6.base);
+    arbator_platform_register(&platform_tl_ac100_v6.base);
+    arbator_platform_register(&platform_h3c_mini_m60.base);
 }
 
 type_init(arbator_register_types);
