@@ -5,23 +5,13 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qemu/units.h"
-#include "qemu/timer.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
-#include "hw/core/sysbus.h"
 #include "hw/ssi/octeon_spi.h"
-#include "system/address-spaces.h"
-#include "system/cpus.h"
-#include "system/memory.h"
-#include "system/physmem.h"
 #include "system/system.h"
-#include "target/mips/cpu.h"
-#include "target/mips/cpu-qom.h"
 #include "hw/arbator/arbator-boot.h"
-#include "hw/arbator/arbator-urm.h"
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
@@ -29,31 +19,14 @@
 #include <libfdt.h>
 
 
-/* L2-as-RAM (CAR) window, win1 = phys 0x01000000: the mask BootROM stages the
- * bootloader here; it overlays 1MB of DDR until firmware returns L2 to cache. */
-
-/* L2 scratch for the early stack of the stage-1 stub (its kseg2 alias maps here
- * by physaddr, see octeon.c "Early-boot L2 scratch"). */
-#define OCTEON_L2SCRATCH_BASE 0x1ff00000ULL
-
-/* Bytes the mask BootROM copies from flash[0..LOADER_SIZE) into the CAR window
- * on every reset (matches the extracted bootloader.bin). */
-#define OCTEON_BOOTROM_LOADER_SIZE 0xE0000u
-
-/* Staging lives in TYPE_OCTEON_SPI: its reset runs after the m25p80 child is
- * held, so flash reads are valid; the machine only sets the stage-* props. */
-
 /* Minimal boot-descriptor chain: fw_arg3 -> octeon_boot_descriptor, whose
  * cvmx_desc_vaddr (0x188) -> cvmx_bootinfo -> phy_mem_desc_addr (0x3c) ->
  * cvmx_bootmem_desc, all placed just above the kernel image. */
 #define OCTEON_BOOTINFO_PHYS   0xa000000ULL   /* above kernel BSS */
-#define OCTEON_BOOTINFO_SIZE   0x3000ULL      /* 12KB for the three structs */
 
 /* octeon_boot_descriptor offsets (BE, Cavium SDK): prom_init() reads argc via
  * lw desc[+0x3c] and argv via lwu desc[+0x40 + 4*i] (physical pointers). */
 #define OBD_CVMX_DESC_VADDR_OFF   0x188
-/* argc must be at +0x3c, not +0x38, or the argv loop sees 0 and arcs_cmdline
- * stays empty. */
 #define OBD_ARGC_OFF              0x3c
 #define OBD_ARGV_OFF              0x40
 /* fw_arg3/bootstrap ptr is the descriptor; octeon_get_boot_coremask() reads
@@ -71,12 +44,8 @@
 #define CBI_DCLOCK_HZ_OFF          0x48
 #define CBI_BOARD_TYPE_OFF          0x50
 
-/* phys 0x8383e0 is the valid __dtb_octeon_3xxx header inside vmlinux .init.data
- * (file off 0x7393e0 + LOAD delta 0xFF000); 0x8373e0 panics "Corrupt Device
- * Tree".  device_tree_init then takes the fdt_addr path and unflattens it. */
-
 /* Injected FDT buffer: 64KB in the reserved hole is enough for fdt_open_into()
- * to expand the ~0x2D51-byte source, and stays out of the bootmem free list. */
+ * to expand the source and stays out of the bootmem free list. */
 #define OCTEON_NEW_FDT_SIZE        0x10000ULL
 
 /* cvmx_bootmem_desc_t offsets (cvmx-bootmem.h): the allocator walks the free
@@ -106,64 +75,26 @@
  * and console=ttyS0 is silent.  The value cell is patched in place. */
 #define OCTEON_MIO_UART_CLK   50000000ULL   /* MIO UART clock, Hz (CFE would report) */
 
-static unsigned arbator_octeon_dtb_patch_uart_clk(uint8_t *fdt, size_t fdt_len)
+static unsigned arbator_octeon_dtb_patch_uart_clk(void *fdt)
 {
-    /* Rewrite clock-frequency on each serial@118000000xxx node, in place on the
-     * big-endian buffer; independent of rom_reset ordering. */
-    uint32_t total        = ldl_be_p(fdt + 0x04);
-    uint32_t struct_off   = ldl_be_p(fdt + 0x08);
-    uint32_t strings_off  = ldl_be_p(fdt + 0x0c);
-    uint32_t size_struct  = ldl_be_p(fdt + 0x24);
-
-    if (total < 0x28 || total > fdt_len ||
-        struct_off + size_struct > total) {
-        return 0;
-    }
-
-    const uint8_t *strings = fdt + strings_off;
-    uint32_t p = struct_off;
-    const uint32_t end = struct_off + size_struct;
-    bool node_is_uart = false;
+    int offset = -1;
+    int depth;
     unsigned patched = 0;
 
-    while (p + 4 <= end) {
-        uint32_t tok = ldl_be_p(fdt + p);
-        switch (tok) {
-        case 0x1: {                                   /* FDT_BEGIN_NODE */
-            uint32_t q = p + 4;
-            while (q < end && fdt[q] != 0) {
-                q++;
-            }
-            /* The three MIO uart nodes are the only serial@118000000xxx names. */
-            node_is_uart = (q >= p + 4 + 13 &&
-                            memcmp(fdt + p + 4, "serial@118000000", 16) == 0);
-            p = (q + 1 + 3) & ~3;                     /* skip name + NUL, align */
-            break;
+    while ((offset = fdt_next_node(fdt, offset, &depth)) >= 0) {
+        const char *name = fdt_get_name(fdt, offset, NULL);
+        int len;
+
+        if (!name || strncmp(name, "serial@118000000", 16) != 0) {
+            continue;
         }
-        case 0x3: {                                   /* FDT_PROP */
-            uint32_t len      = ldl_be_p(fdt + p + 4);
-            uint32_t nameoff  = ldl_be_p(fdt + p + 8);
-            uint32_t data     = p + 12;
-            if (node_is_uart && len == 4 &&
-                strcmp((const char *)(strings + nameoff), "clock-frequency") == 0) {
-                stl_be_p(fdt + data, OCTEON_MIO_UART_CLK);
-                patched++;
-            }
-            p = (data + len + 3) & ~3;                 /* skip data, align */
-            break;
-        }
-        case 0x2:                                     /* FDT_END_NODE */
-            node_is_uart = false;
-            p += 4;
-            break;
-        case 0x4:                                     /* FDT_NOP */
-            p += 4;
-            break;
-        default:                                      /* FDT_END(9) etc */
-            goto done;
+        if (fdt_getprop(fdt, offset, "clock-frequency", &len) &&
+            len == sizeof(fdt32_t) &&
+            fdt_setprop_inplace_cell(fdt, offset, "clock-frequency",
+                                     OCTEON_MIO_UART_CLK) == 0) {
+            patched++;
         }
     }
-done:
     return patched;
 }
 
@@ -213,8 +144,7 @@ int arbator_octeon_build_fdt(hwaddr src_phys, hwaddr dst_phys)
     }
 
     /* The kernel reads the relocated copy, so patch it here; the ROM blob stays pristine. */
-    unsigned patched =
-        arbator_octeon_dtb_patch_uart_clk(out, OCTEON_NEW_FDT_SIZE);
+    unsigned patched = arbator_octeon_dtb_patch_uart_clk(out);
 
     int soc = fdt_path_offset(out, "/soc@0");
     if (soc < 0) {
@@ -251,8 +181,8 @@ int arbator_octeon_build_fdt(hwaddr src_phys, hwaddr dst_phys)
     /* No SPI-NOR child: the board registers the boot flash at CS0 and it becomes
      * the mtdparts= root device; the single m25p80 is wired to CS0 only. */
 
-    /* The stock FDT only has pip interface@0/1; the H3C AGL path (interface 4,
-     * five RGMII ports) needs its own node to create agl0..agl4. */
+    /* The stock FDT only has pip interface@0/1; add interface 4 with five
+     * RGMII ports (agl0..agl4). */
     int pip = fdt_path_offset(out, "/soc@0/pip@11800a0000000");
     if (pip < 0) {
         warn_report("Octeon: no pip@11800a0000000 node (%d)", pip);
@@ -297,9 +227,10 @@ int arbator_octeon_build_fdt(hwaddr src_phys, hwaddr dst_phys)
 }
 
 uint64_t arbator_octeon_populate_bootinfo(uint64_t kernel_high_phys,
-                                                 uint64_t ram_size,
-                                                 const char *kernel_cmdline,
-                                                 uint64_t *fdt_phys_out)
+                                          uint64_t ram_size,
+                                          const char *kernel_cmdline,
+                                          const ArbatorPlatformDesc *desc,
+                                          uint64_t *fdt_phys_out)
 {
     /* Place the three structures above the kernel image (ends at kernel_high_phys), 4KB-aligned. */
     uint64_t base = OCTEON_BOOTINFO_PHYS;
@@ -425,7 +356,7 @@ uint64_t arbator_octeon_populate_bootinfo(uint64_t kernel_high_phys,
      * follows -smp so a single-core run stays single-core. */
     stl_be_p(bi + CBI_CORE_MASK_OFF,
              octeonsmp_machine->smp.cpus > 1 ? 3 : 1);
-    /* dram_size = effective DRAM size in MB (matches our RAM region). */
+    /* dram_size = effective DRAM size in MB. */
     stl_be_p(bi + CBI_DRAM_SIZE_OFF,  (uint32_t)(ram_size / MiB));
     /* phy_mem_desc_addr = phys of cvmx_bootmem_desc. */
     stl_be_p(bi + CBI_PHY_MEM_DESC_OFF,  (uint32_t)bootmem_phys);
@@ -434,7 +365,7 @@ uint64_t arbator_octeon_populate_bootinfo(uint64_t kernel_high_phys,
     stl_be_p(bi + CBI_ECLOCK_HZ_OFF,     100000000);
     stl_be_p(bi + CBI_DCLOCK_HZ_OFF,     800000000);
     /* board_type = CVMX_BOARD_TYPE_GENERIC (28). */
-    stq_be_p(bi + CBI_BOARD_TYPE_OFF,    28);  /* sth_be would be better */
+    stl_be_p(bi + CBI_BOARD_TYPE_OFF,    28);
     /* fdt_addr: the valid relocated FDT, so device_tree_init unflattens a DT that
      * enumerates serial@1180000000800 and spi@1070000001000. */
     stq_be_p(bi + CBI_FDT_ADDR_OFF,      fdt_phys);
@@ -442,43 +373,18 @@ uint64_t arbator_octeon_populate_bootinfo(uint64_t kernel_high_phys,
 
     /* octeon_boot_descriptor: cvmx_desc_vaddr (+0x188) -> cvmx_bootinfo; argc/+argv
      * (+0x3c/+0x40, physical pointers) live past the struct fields in this page. */
-    /* Start from the caller's cmdline (or a default); the H3C
-     * init2_boot_kernel_arg parses kernel_arg_ver via strstr and bails with
-     * "Error uboot input parm:err=0,support=2" unless it equals 2. */
-    const char *cmd = NULL;
-    if (kernel_cmdline && kernel_cmdline[0]) {
-        cmd = kernel_cmdline;
-    } else {
-        cmd = "loglevel=3 console=ttyS0,115200 "
-              "root=/dev/mtdblock7 rootfstype=squashfs";
-    }
-    g_autofree char *cmdline = NULL;
-    if (strstr(cmd, "kernel_arg_ver=")) {
-        cmdline = g_strdup(cmd);
-    } else {
-        cmdline = g_strdup_printf("%s kernel_arg_ver=2", cmd);
-    }
-    /* H3C factory-info fields: analyze_kernel_arg() fills the globals
-     * print_hard_version reads, so /etc/rc takes the M60 main branch. */
-    if (!strstr(cmdline, "productname=")) {
-        /* productname is also the /etc/config/<name> segment of the prepare_cfgfile
-         * symlink, so it must be exactly "M60"; versions go in HW_VER/HW_BOT_VER. */
-        g_autofree char *old = cmdline;
-        cmdline = g_strdup_printf(
-            "%s productname=M60 "
-            "HW_VER=MiniGR1B0V100D012 HW_BOT_VER=MiniGR1B0V100R010 "
-            "MAC_ADDR=0c:1d:c0:00:11:22",
-            cmdline);
-    }
-    /* Two channels as U-Boot emits: bootargs (the mtdparts table, the only place
-     * "kernel-rootfs" appears) comes last, since divide_kernel_rootfs() truncates
-     * the cmdline at the last comma before that needle; missing -> root "(null)". */
-    const char *bootargs =
-        strstr(cmd, "kernel-rootfs")
-        ? NULL
-        : "mtdparts=s25fl010:384k(boot0),256k(boot),64k(manu-data),64k(ART),"
-          "64k(exp-save),64k(boot-ker-com),13440k(kernel-rootfs),2048k(jffs2),"
-          "16384k(tail)";
+    const char *cmd = (kernel_cmdline && kernel_cmdline[0])
+                      ? kernel_cmdline
+                      : (desc->default_cmdline ?: "");
+    g_autofree char *cmdline = desc->cmdline_extra
+                               ? g_strdup_printf("%s %s", cmd,
+                                                 desc->cmdline_extra)
+                               : g_strdup(cmd);
+    /* bootargs comes last because the guest truncates the cmdline before its
+     * last comma before the kernel-rootfs token. */
+    const char *bootargs = (desc->bootargs_extra &&
+                            !strstr(cmd, "kernel-rootfs"))
+                           ? desc->bootargs_extra : NULL;
     uint8_t obd[0x1000] = { 0 };
     stq_be_p(obd + OBD_CVMX_DESC_VADDR_OFF, bootinfo_phys);
     /* The guest reads coremask from descriptor+0x144 (cvmx_bootinfo_ptr = descriptor). */
@@ -511,9 +417,8 @@ uint64_t arbator_octeon_populate_bootinfo(uint64_t kernel_high_phys,
     }
 
     stl_be_p(obd + OBD_ARGC_OFF, argc);
-    info_report("Octeon: kernel cmdline (%d args=%s%s%s): %s", argc,
-                cmdline, bootargs ? " bootargs=" : "", bootargs ? bootargs : "",
-                cmdline);
+    info_report("Octeon: kernel cmdline (%d args): %s%s%s", argc, cmdline,
+                bootargs ? " bootargs=" : "", bootargs ? bootargs : "");
     arbator_boot_write(desc_phys, obd, sizeof(obd));
 
     info_report("Octeon: boot descriptor chain at phys 0x%" PRIx64 ": "
@@ -523,9 +428,8 @@ uint64_t arbator_octeon_populate_bootinfo(uint64_t kernel_high_phys,
     return desc_kseg0;
 }
 
-/* Mask-BootROM stand-in: lay the chain stage-1.5 reads via the kseg2 c0 window --
- * bootmem head @0x0, cvmx_bootinfo @0x1000 (CRC region) and the loader descriptor
- * @0x012a3e68 (k0[0] sub-struct ptr, k0[4] flags|1, k0[56] dram, k0[76]). */
+/* Lay the low-DDR boot chain the loader reads through the kseg2 c0 window:
+ * bootmem @0x0, cvmx_bootinfo @0x1000 and loader descriptor @0x012a3e68. */
 #define OCTEON_LOW_BOOTDESC_PHYS 0x012a3e68ULL
 void arbator_octeon_lay_low_bootinfo(void)
 {
@@ -571,9 +475,8 @@ void arbator_octeon_lay_low_bootinfo(void)
         arbator_boot_write(OCTEON_LOW_BOOTDESC_PHYS, k0, sizeof(k0));
     }
 
-    info_report("Octeon: G2 low-DDR boot chain laid: bootmem@0x0 bootinfo@0x1000"
-                " desc@0x012a3e68 (kseg2 0xffffffffc02a3e68) dram=%u MB",
-                dram_mb);
+    info_report("Octeon: low-DDR boot chain at bootmem@0x0 bootinfo@0x1000 "
+                "desc@0x012a3e68 dram=%u MB", dram_mb);
 }
 
 /* Strip the vendor kernel out of the `kernel` flash partition (bare LZMA stream,

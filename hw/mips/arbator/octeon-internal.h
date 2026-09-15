@@ -1,6 +1,7 @@
 /*
  * Arbator MIPS machine: Octeon SoC internal state shared by the octeon
- * machine files.  Not a stable API.
+ * machine files.  The model is a non-migratable singleton; this is not a
+ * stable API.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -38,7 +39,11 @@
 #define OCT_H3C_BOOTDESC_PHYS 0x0000000000000700ULL
 #define OCT_H3C_BOOTDESC_SIZE 0x40
 #define OCT_H3C_MAGIC         0xaabbcc01ULL
-#define OCT_H3C_PTR           0xffffffff80588cfcULL
+/* Vendor kernel entry points and globals used by the H3C M60 image. */
+#define OCT_H3C_PTR           0xffffffff80588cfcULL   /* octeon_hotplug_entry */
+#define OCT_HAND_GP_PHYS      0x0000000000801008ULL   /* gp stashed by main */
+#define OCT_HAND_SP_PHYS      0x0000000000801010ULL   /* sp stashed by main */
+#define OCT_SMP_BOOTSTRAP_VA  0xffffffff8058b79cULL   /* smp_bootstrap */
 #define OCT_BOOT_GLOBAL_PHYS  0x00000000007c9a50ULL
 #define OCT_BOOT_GLOBAL_SIZE  0x8
 
@@ -75,6 +80,7 @@ int arbator_octeon_build_fdt(hwaddr src_phys, hwaddr dst_phys);
 uint64_t arbator_octeon_populate_bootinfo(uint64_t kernel_high_phys,
                                           uint64_t ram_size,
                                           const char *kernel_cmdline,
+                                          const ArbatorPlatformDesc *desc,
                                           uint64_t *fdt_phys_out);
 bool arbator_octeon_boot_kernel_from_flash(ArbatorMachineState *ams,
                                            MachineState *machine,
@@ -134,6 +140,7 @@ typedef struct OcteonSoCState {
     MemoryRegion *bootloc_ram;
     MemoryRegion *l2c_car;
     uint32_t l2c_car_size;
+    MemoryRegion m60_sfp_table;
 
     bool ddr_gate_open;
     uint64_t boot_global;   /* shadow of octeon_processor_boot, stored BE */

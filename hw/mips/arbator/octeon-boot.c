@@ -4,22 +4,12 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/log.h"
 #include "qemu/error-report.h"
-#include "qemu/units.h"
-#include "qemu/timer.h"
-#include "hw/core/boards.h"
-#include "hw/core/loader.h"
-#include "hw/core/sysbus.h"
-#include "system/address-spaces.h"
 #include "system/cpus.h"
 #include "system/memory.h"
-#include "system/physmem.h"
-#include "system/system.h"
 #include "target/mips/cpu.h"
 #include "target/mips/cpu-qom.h"
 #include "hw/arbator/arbator-boot.h"
-#include "hw/arbator/arbator-urm.h"
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
@@ -71,14 +61,10 @@ const MemoryRegionOps oct_h3c_bootdesc_ops = {
 
 /*
  * CN71x BootROM-style secondary release.  The guest's octeon_spin_wait_boot()
- * spins on octeon_processor_boot (phys 0x7c9a50); round-robin TCG does not
- * reschedule the secondary promptly, so hook that store and relocate CPU1 to
- * smp_bootstrap() with the gp/sp the main core stashed at 0x801008/0x801010.
+ * spins on octeon_processor_boot (phys 0x7c9a50); hook that store and relocate
+ * CPU1 to smp_bootstrap() with the gp/sp the main core stashed at
+ * 0x801008/0x801010.
  */
-#define OCT_BOOT_GLOBAL_SIZE  0x8
-#define OCT_HAND_GP_PHYS      0x0000000000801008ULL   /* gp stashed by main   */
-#define OCT_HAND_SP_PHYS      0x0000000000801010ULL   /* sp stashed by main   */
-#define OCT_SMP_BOOTSTRAP_VA  0xffffffff8058b79cULL   /* <smp_bootstrap>      */
 
 static uint64_t oct_boot_global_read(void *opaque, hwaddr off, unsigned size)
 {

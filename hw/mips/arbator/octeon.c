@@ -28,6 +28,7 @@
 #include "system/address-spaces.h"
 #include "system/block-backend-global-state.h"
 #include "qemu/timer.h"
+#include "hw/core/irq.h"
 #include "target/mips/cpu.h"
 #include "target/mips/cpu-qom.h"
 #include "exec/breakpoint.h"

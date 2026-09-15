@@ -10,6 +10,7 @@
 #include "qemu/units.h"
 #include "qemu/timer.h"
 #include "hw/core/boards.h"
+#include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
@@ -27,9 +28,24 @@
 #include "octeon-internal.h"
 
 
+/*
+ * Octeon MDIO (cvmx_mdio): MDIO0 at MIO+0x1800 and MDIO1 at MIO+0x1900, each
+ * a 0x20-byte priority-1 subregion so accesses never reach the MIO catch-all.
+ *
+ *   MODE   @+0x00: phy bits[12:8], reg bits[4:0], bit16 = read-op
+ *   DAT    @+0x08: write data
+ *   STATUS @+0x10: bit17 busy (kept 0), bit16 data-valid, [15:0] read data
+ *   +0x18       : vendor RMW scratch, absorbed
+ *
+ * phy 25 is the Broadcom 8214FC fabric PHY the firmware polls, phy 0 is the
+ * RTL8370M switch (SMI indirect protocol, forwarded to rtl8370m_smi_*) and
+ * other addresses read 0xffff.
+ */
+#define OCT_MIO_MDIO_SIZE  0x20ULL
 #define OCT_MIO_MDIO_MODE_    0x00ULL
 #define OCT_MIO_MDIO_DAT_     0x08ULL
 #define OCT_MIO_MDIO_STATUS_  0x10ULL
+#define OCT_MIO_MDIO_ALT_     0x18ULL
 
 /* Clause-22 read.  phy 25 is the Broadcom 8214FC the firmware polls; phy 8/9
  * are the M60 combo ports, reported link-down (BMSR bit2=0) so the firmware

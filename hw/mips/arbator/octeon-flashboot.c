@@ -5,22 +5,12 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/log.h"
+#include "elf.h"
 #include "qemu/error-report.h"
-#include "qemu/units.h"
-#include "qemu/timer.h"
 #include "hw/core/boards.h"
-#include "hw/core/loader.h"
-#include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
-#include "system/cpus.h"
 #include "system/memory.h"
-#include "system/physmem.h"
-#include "system/system.h"
-#include "target/mips/cpu.h"
-#include "target/mips/cpu-qom.h"
 #include "hw/arbator/arbator-boot.h"
-#include "hw/arbator/arbator-urm.h"
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
@@ -28,16 +18,41 @@
 #include CONFIG_DEVICES
 
 
-/* Re-zero the M60 SFP port-type table after kernel init: the combo-port init
- * rewrites it to SFP(0x02) after the load-time patch, sending the probe into
- * an unbounded I2C bit-bang.  phys 0x7efa19 covers logical ports 9 and 10. */
-static void oct_sfp_table_rezero(void *opaque)
+/*
+ * H3C MiniGR1B0 (M60) firmware compatibility.
+ *
+ * The vendor vmlinux carries a per-flash mutex around m25p80_write; on the
+ * single-core TCG model the RX softirq re-enters it and never releases it, so
+ * both lock/unlock calls are NOPed.  The SFP port-type table is forced to
+ * non-SFP (zero) so the probe does not enter an unbounded I2C bit-bang.
+ */
+#define OCT_M60_VMLINUX_MIN_SIZE     0x2795f0u
+#define OCT_M60_MUTEX_NOP_OFF_0      0x2795d4u
+#define OCT_M60_MUTEX_NOP_OFF_1      0x2795ecu
+#define OCT_M60_SFP_TABLE_PHYS       0x7efa19ULL
+#define OCT_M60_SFP_TABLE_SIZE       0x14u
+
+static bool oct_m60_compat(const ArbatorPlatformDesc *desc)
 {
-    static const uint8_t zero[0x14] = { 0 };
-    address_space_write(&address_space_memory, 0x7efa19ULL,
-                        MEMTXATTRS_UNSPECIFIED, zero, sizeof zero);
-    info_report("Octeon: M60 SFP port-type table re-zeroed after kernel init");
+    return g_strcmp0(desc->name, "h3c-mini-m60") == 0;
 }
+
+static uint64_t oct_m60_sfp_read(void *opaque, hwaddr off, unsigned size)
+{
+    return 0;
+}
+
+static void oct_m60_sfp_write(void *opaque, hwaddr off, uint64_t value,
+                              unsigned size)
+{
+}
+
+static const MemoryRegionOps oct_m60_sfp_ops = {
+    .read = oct_m60_sfp_read,
+    .write = oct_m60_sfp_write,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 8,
+};
 
 bool arbator_octeon_boot_kernel_from_flash(ArbatorMachineState *ams,
                                                   MachineState *machine,
@@ -94,21 +109,16 @@ bool arbator_octeon_boot_kernel_from_flash(ArbatorMachineState *ams,
         return false;
     }
 
-    /* Sim workaround: the guest's per-flash mutex (m25p80_write, re-entered
-     * from the RX softirq while already held) is never released on the
-     * single-core TCG model, wedging every later frame.  The SPI model
-     * serialises transactions, so NOP both lock/unlock calls here; drop this
-     * once the guest stops re-entering m25p80_write from the softirq. */
-    if (!g_strcmp0(desc->name, "h3c-mini-m60") && vml_size > 0x2795f0u) {
-        static const uint8_t mips_nop[4] = { 0, 0, 0, 0 }; /* MIPS nop */
-        memcpy(vml + 0x2795d4, mips_nop, 4);
-        memcpy(vml + 0x2795ec, mips_nop, 4);
-        info_report("Octeon: NOP'd m25p80_write flash mutex (sim workaround)");
+    if (oct_m60_compat(desc) && vml_size > OCT_M60_VMLINUX_MIN_SIZE) {
+        static const uint8_t mips_nop[4] = { 0, 0, 0, 0 };
+        memcpy(vml + OCT_M60_MUTEX_NOP_OFF_0, mips_nop, 4);
+        memcpy(vml + OCT_M60_MUTEX_NOP_OFF_1, mips_nop, 4);
     }
 
     uint64_t entry = 0, low = 0, high = 0;
     ssize_t sz = arbator_load_kernel_buffer(vml, vml_size,
                                             cpu_mips_kseg0_to_phys, NULL,
+                                            EM_MIPS, ELFDATA2MSB,
                                             &entry, &low, &high);
     g_free(vml);
     bool ok = sz > 0;
@@ -119,35 +129,30 @@ bool arbator_octeon_boot_kernel_from_flash(ArbatorMachineState *ams,
         return false;
     }
 
-    arbator_loaderparams.kernel_entry  = entry;
-    arbator_loaderparams.kernel_loaded = true;
-    /* M60 SFP probe quieting: vmlinux .data at phys 0x7efa19 is the port-type
-     * table (0x00 = non-SFP) consulted by Hal_SfpIsExist/Hal_SfpIsLos before
-     * the bit-bang I2C probe.  Zero it at load and again after kernel init,
-     * because the firmware's combo-port init rewrites it to 0x02 (SFP). */
-    static const uint8_t sfp_non[0x14] = { 0 };
-    address_space_write(&address_space_memory, 0x7efa19ULL,
-                        MEMTXATTRS_UNSPECIFIED, sfp_non, sizeof sfp_non);
-    info_report("Octeon: M60 SFP port-type table zeroed at load (ports 9/10)");
-    QEMUTimer *sfp_t = timer_new_ns(QEMU_CLOCK_VIRTUAL,
-                                    oct_sfp_table_rezero, NULL);
-    timer_mod(sfp_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                     6ULL * NANOSECONDS_PER_SECOND);
+    ams->loader.kernel_entry  = entry;
+    ams->loader.kernel_loaded = true;
+    if (oct_m60_compat(desc)) {
+        memory_region_init_io(&octeon_soc.m60_sfp_table,
+                              OBJECT(&ams->platform), &oct_m60_sfp_ops, NULL,
+                              "octeon.m60-sfp-table", OCT_M60_SFP_TABLE_SIZE);
+        memory_region_add_subregion_overlap(get_system_memory(),
+                                            OCT_M60_SFP_TABLE_PHYS,
+                                            &octeon_soc.m60_sfp_table,
+                                            ARBATOR_PRIO_DEVICE);
+    }
 
     /* Octeon kernel_entry is a unified BSP/hotplug entry: a2!=0 selects the
      * BSP init path; a2==0 enters the secondary-CPU spinlock. */
-    arbator_loaderparams.fw_arg0 = 2;
-    arbator_loaderparams.fw_arg2 = 1;
+    ams->loader.fw_arg0 = 2;
+    ams->loader.fw_arg2 = 1;
     uint64_t fdt_phys = 0;
-    arbator_loaderparams.fw_arg3 =
+    ams->loader.fw_arg3 =
         arbator_octeon_populate_bootinfo(high, machine->ram_size, ams->cmdline,
-                                         &fdt_phys);
-    /* Relocate the embedded FDT, inject the SPI controller node and hand
-     * fdt_phys to the kernel via CBI_FDT_ADDR_OFF. */
+                                         desc, &fdt_phys);
     arbator_octeon_build_fdt(OCTEON_VALID_FDT_PHYS, fdt_phys);
-    info_report("Octeon: booting vendor kernel directly from flash (%s, "
-                "entry=0x%" PRIx64 " low=0x%" PRIx64 " high=0x%" PRIx64
-                ", %zd ELF bytes)", kname, entry, low, high, sz);
+    info_report("Octeon: booting kernel from flash (%s, entry=0x%" PRIx64
+                " low=0x%" PRIx64 " high=0x%" PRIx64 ", %zd ELF bytes)",
+                kname, entry, low, high, sz);
     g_free(kname);
     return true;
 #else

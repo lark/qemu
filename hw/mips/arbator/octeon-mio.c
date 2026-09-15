@@ -10,6 +10,7 @@
 #include "qemu/units.h"
 #include "qemu/timer.h"
 #include "hw/core/boards.h"
+#include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"

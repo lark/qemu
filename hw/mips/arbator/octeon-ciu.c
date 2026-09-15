@@ -10,6 +10,7 @@
 #include "qemu/units.h"
 #include "qemu/timer.h"
 #include "hw/core/boards.h"
+#include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
@@ -31,6 +32,9 @@
  * pp_dbg 0x708, gstop 0x710, nmi 0x718, fuse 0x728, bist 0x730, soft_*; writes
  * are absorbed, reads return reset values. */
 #define OCTEON_CIU_BASE   0x0001070000000000ULL
+/* CN61xx CIU spans 0x0..0x7000 (EN0 W1S/W1C at 0x6200/0x2200).  FUSE bit i
+ * marks physical core i present; 0 makes firmware think there are no cores. */
+#define OCTEON_CIU_SIZE   0x7000
 #define OCT_CIU_FUSE_OFF  0x728ULL
 
 /* Routing: MIO_UART0 is CIU line 34 (SUM0 bit 34); plat_irq_dispatch pushes CIU
