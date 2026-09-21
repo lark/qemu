@@ -8,26 +8,26 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/timer.h"
-#include "system/physmem.h"
-#include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qemu/units.h"
 #include "hw/core/qdev.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/boards.h"
 #include "hw/core/sysbus.h"
-#include "hw/core/loader.h"
 #include "hw/misc/unimp.h"
 #include "hw/ssi/ssi.h"
 #include "hw/ssi/octeon_spi.h"
 #include "chardev/char.h"
 #include "system/system.h"
+#include "system/address-spaces.h"
 #include "system/reset.h"
 #include "system/memory.h"
-#include "system/address-spaces.h"
 #include "system/block-backend-global-state.h"
-#include "qemu/timer.h"
+#include "hw/i2c/octeon_twsi.h"
+#include "hw/usb/octeon_usb.h"
+#include "hw/pci-bridge/octeon_pci.h"
+#include "hw/net/rtl8370m.h"
+#include "hw/net/octeon_eth.h"
 #include "hw/core/irq.h"
 #include "target/mips/cpu.h"
 #include "target/mips/cpu-qom.h"
@@ -47,18 +47,11 @@ OcteonSoCState octeon_soc = {
     .csr.chip_id = (uint64_t)3u << 32,
 };
 
-/* MIPS reset vector / fixed boot-bus window (kseg1); the CFE runs from parallel NOR here. */
-#define OCTEON_NOR_BASE   0x1FC00000
-#define OCTEON_NOR_SIZE   (16 * MiB)
-
 /* MIO_UART0 = MIO + 0x800, 16550 regs 8-byte spaced; U-Boot putc uses the high-speed THR (+0x40). */
-#define OCTEON_UART0_BASE   (OCTEON_MIO_BASE + 0x800ULL)
-#define OCTEON_UART_HTX     (OCTEON_UART0_BASE + 0x40ULL)
 
 /* SPI boot-flash (cavium,octeon-3010-spi): CFG +0x00, STS +0x08 (bit0=0 done), LEN
  * +0x10 (count|0x10000 triggers), DAT +0x80..+0xc8 (1 flash byte per 8-byte cell). */
 #define OCTEON_FLASHWIN_BASE 0x0001070000001000ULL
-#define OCTEON_FLASHWIN_SIZE OCTEON_SPI_MMIO_SIZE
 
 void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
 {
@@ -86,22 +79,14 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
 
         /* DDR1 (0x20000000) mirrors low DDR0 only at mem == 256MB; else the real remainder. */
         {
-            uint64_t ddr1_off, ddr1_size;
-            const char *ddr1_kind;
-            if (ram_bytes > 256ULL * MiB) {
-                ddr1_off  = 256ULL * MiB;
-                ddr1_size = ram_bytes - 256ULL * MiB;
-                ddr1_kind = "real memory (mem-256MB), not a mirror";
-            } else {
-                ddr1_off  = 0;
-                ddr1_size = ram_bytes;
-                ddr1_kind = "mirrors low-window DDR0";
-            }
+            uint64_t ddr1_off = ram_bytes > 256ULL * MiB ? 256ULL * MiB : 0;
+            uint64_t ddr1_size = ram_bytes > 256ULL * MiB
+                                 ? ram_bytes - 256ULL * MiB : ram_bytes;
             MemoryRegion *ddr1 = g_new0(MemoryRegion, 1);
             arbator_map_alias(OBJECT(&ams->platform), "arbator.octeon-ddr1",
                               ddr1, ram, ddr1_off, ddr1_size, 0x20000000ULL);
             info_report("Octeon: DDR1 window at phys 0x20000000 (%" PRIu64
-                        " MB, %s)", ddr1_size >> 20, ddr1_kind);
+                        " MB)", ddr1_size >> 20);
         }
 
         arbator_urm_add_region("ddr", 0, MIN(ram_bytes, 256ULL * MiB), 4);
@@ -134,33 +119,21 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
         }
 
         MemoryRegion *car = g_new0(MemoryRegion, 1);
-        octeon_soc.l2c_car_size = OCTEON_L2CCAR_SIZE;   /* default: full 1MB */
         memory_region_init_ram(car, OBJECT(&ams->platform),
-                               "arbator.octeon-l2ccar", octeon_soc.l2c_car_size,
+                               "arbator.octeon-l2ccar", OCTEON_L2CCAR_SIZE,
                                &error_fatal);
         memory_region_add_subregion(get_system_memory(), OCTEON_L2CCAR_BASE, car);
         octeon_soc.l2c_car = car;   /* L2C CAR->cache disable path */
 
         arbator_urm_add_region("car", OCTEON_L2CCAR_BASE,
-                               octeon_soc.l2c_car_size, 4);
+                               OCTEON_L2CCAR_SIZE, 4);
         arbator_urm_publish();
 
-        if (octeon_soc.l2c_car_size < OCTEON_L2CCAR_SIZE) {
-            MemoryRegion *spill = g_new0(MemoryRegion, 1);
-            memory_region_init_io(spill, OBJECT(&ams->platform),
-                                  &oct_l2c_car_spill_ops, NULL,
-                                  "arbator.octeon-l2ccar-spill",
-                                  OCTEON_L2CCAR_SIZE - octeon_soc.l2c_car_size);
-            memory_region_add_subregion_overlap(get_system_memory(),
-                                                OCTEON_L2CCAR_BASE +
-                                                octeon_soc.l2c_car_size,
-                                                spill, ARBATOR_PRIO_DEVICE);
-        }
         info_report("Octeon: L2C CAR window (win1) at phys 0x%llx, %" PRIu32
                     " bytes (full CN61xx L2 = 1MB) over DDR phys 0 (%" PRIu64
                     "MB)",
                     (unsigned long long)OCTEON_L2CCAR_BASE,
-                    octeon_soc.l2c_car_size,
+                    OCTEON_L2CCAR_SIZE,
                     (uint64_t)(ram_bytes / MiB));
     }
 
@@ -188,6 +161,13 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
                                         ARBATOR_PRIO_MIO);
     memory_region_add_subregion(get_system_memory(), OCTEON_MIO_BASE, mio_c);
 
+    /* NIC data plane: FPA/POW/PKO DID + GMX/AGL CSRs; workq15 -> CIU line 15. */
+    octeon_soc.eth = octeon_eth_init(mio_c);
+    qemu_irq pow_ciu = qemu_allocate_irq(oct_ciu_set_pow_line, NULL, 0);
+    sysbus_connect_irq(SYS_BUS_DEVICE(octeon_soc.eth), 0, pow_ciu);
+    info_report("Octeon: NIC data plane (octeon-eth): FPA/POW/PKO DID windows "
+                "+ GMX/AGL CSRs, POW workq15 -> CIU line 15");
+
     MemoryRegion *ciu = g_new0(MemoryRegion, 1);
     memory_region_init_io(ciu, OBJECT(&ams->platform), &oct_ciu_ops,
                           NULL, "octeon.ciu", OCTEON_CIU_SIZE);
@@ -208,12 +188,6 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
                 (unsigned long long)OCTEON_CIU_BASE,
                 (uint64_t)OCTEON_CIU_SIZE, CIU_UART0_LINE,
                 machine->smp.cpus > 1 ? OCTEON_MAX_CORES : 1);
-
-    /* 0x801000 is a guest-kernel global (secondary IRQ setup ptr), not a boot slot: keep plain RAM. */
-    if (machine->smp.cpus > 1) {
-        info_report("Octeon: SMP boot-slot overlay DISABLED (0x801000 is a "
-                    "guest-kernel global, not a boot slot)");
-    }
 
     /* H3C boot descriptor (magic 0xaabbcc01 @0x700, entry @0x718) releases the CPU_UP_PREPARE gate. */
     if (machine->smp.cpus > 1) {
@@ -281,9 +255,8 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
         /* Boot-ROM staging: copy the loader from flash into win1, satisfying `jal 0x1001484`. */
         if (!ams->uboot_image && !machine->kernel_filename &&
             !kernel_from_flash) {
-            /* Stage only the stub (flash[0..0x2000], linked 0xffffffffc1000000) at win1 base:
-             * win1+0xa0 must hold its memcpy template.  stage-loader-size=0 makes the stub
-             * load stage-1.5 itself and chain-load it via the trampoline at win1+0x4e500. */
+            /* Stage the stub (flash[0..0x2000]) at win1 base; it loads
+             * stage-1.5 and chains via the win1+0x4e500 trampoline. */
             qdev_prop_set_bit(spi_dev, "patch-vtable", false);
             qdev_prop_set_uint32(spi_dev, "stage-stub-size", 0x2000);
             qdev_prop_set_uint64(spi_dev, "stage-base-3", OCTEON_L2CCAR_BASE);
@@ -311,9 +284,8 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
                 arbator_flash_attach(flash, "drive", ams->flash_image,
                                      &error_fatal);
             }
-            /* 0x0FF3 -> MODE_QIO, dummy field 10 clocks = 5 dummy bytes: m25p80 consumes
-             * opcode + 8, the loader's 9-byte frame.  0x5FFF (MODE_STD, 1 dummy byte)
-             * shifts every word by +4.  Stay in 3-byte address mode. */
+            /* 0x0FF3 -> MODE_QIO, 5 dummy bytes: m25p80 consumes opcode + 8,
+             * the loader's 9-byte frame.  Stay in 3-byte address mode. */
             qdev_prop_set_uint32(flash, "nonvolatile-cfg", 0x0FF3);
             ssi_realize_and_unref(flash, bus, &error_fatal);
             sysbus_connect_irq(SYS_BUS_DEVICE(spi_dev), 0,
@@ -326,7 +298,7 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
                                             ARBATOR_PRIO_DEVICE);
 
         info_report("Octeon: boot SPI controller (octeon_spi + m25p80 "
-                    "n25q128) at phys 0x%x", (unsigned)OCTEON_FLASHWIN_BASE);
+                    "w25q256) at phys 0x%x", (unsigned)OCTEON_FLASHWIN_BASE);
     }
 
     if (serial_hd(0)) {
@@ -352,6 +324,12 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
         info_report("Octeon: no serial chardev; MIO_UART0 left unimplemented");
     }
 
+    /* TWSI / SPD EEPROM at the fixed MIO bases, priority 1; must follow the UART overlay. */
+    {
+        OcteonTwsiBoard *twsi = octeon_twsi_board_new(machine->ram_size);
+        octeon_init_twsi(twsi, mio_c);
+    }
+
     /* MDIO0/1 at MIO+0x1800/+0x1900 (priority 1) so the switch PHY scan reads real data. */
     {
         static const hwaddr oct_mdio_off[2] = {
@@ -369,6 +347,20 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
                     "0x1180000001800/0x1900 (switch PHY @addr 25)");
     }
 
+
+    /* USB host controllers (DWC3 wrapper) at the firmware's base so the probe finds a Synopsys core. */
+    {
+        octeon_init_usb();
+        info_report("Octeon: USB (OcteonUSB/DWC3) host controllers at phys "
+                    "0x16f0010000000 & 0x16f0011000000");
+    }
+
+    /* PCI host bridge + PEXP at 0x11f0000000000; unmodeled regs read all-ones. */
+    {
+        octeon_init_pci();
+        info_report("Octeon: PCI host bridge + PEXP window at phys "
+                    "0x11f0000000000 (endpoint-mode baseline preserved)");
+    }
 
     create_unimplemented_device("octeon.periph", 0x0001000000ULL, 0x100000);
 
@@ -443,21 +435,21 @@ void arbator_octeon_machine_init(ArbatorMachineCtx *ctx)
             exit(EXIT_FAILURE);
         }
 
-        arbator_loaderparams.kernel_entry  = entry;
-        arbator_loaderparams.kernel_loaded = true;
+        ams->loader.kernel_entry  = entry;
+        ams->loader.kernel_loaded = true;
         /* a2 != 0 selects the BSP init path, a2 == 0 the secondary spinlock. */
-        arbator_loaderparams.fw_arg0 = 2;
+        ams->loader.fw_arg0 = 2;
 
         if (fmt == ARBATOR_KERNEL_ELF) {
             uint64_t fdt_phys = 0;
 
-            arbator_loaderparams.fw_arg2 = 1;
+            ams->loader.fw_arg2 = 1;
             /* fw_arg3 = `struct octeon_boot_descriptor *` (from a3): prom_init() walks
              * cvmx_desc_vaddr (+0x188) -> cvmx_bootinfo, then phy_mem_desc_addr (+0x3c). */
-            arbator_loaderparams.fw_arg3 =
+            ams->loader.fw_arg3 =
                 arbator_octeon_populate_bootinfo(load_end,
                                                  machine->ram_size,
-                                                 ams->cmdline,
+                                                 ams->cmdline, desc,
                                                  &fdt_phys);
             /* Relocate __dtb_octeon_3xxx, inject the SPI node, fix UART clk (0 = probe fails). */
             arbator_octeon_build_fdt(OCTEON_VALID_FDT_PHYS, fdt_phys);

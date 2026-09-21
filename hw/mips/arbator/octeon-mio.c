@@ -5,23 +5,9 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/log.h"
-#include "qemu/error-report.h"
-#include "qemu/units.h"
 #include "qemu/timer.h"
-#include "hw/core/boards.h"
-#include "hw/core/irq.h"
-#include "hw/core/loader.h"
-#include "hw/core/sysbus.h"
-#include "system/address-spaces.h"
-#include "system/cpus.h"
 #include "system/memory.h"
-#include "system/physmem.h"
-#include "system/system.h"
-#include "target/mips/cpu.h"
-#include "target/mips/cpu-qom.h"
 #include "hw/arbator/arbator-boot.h"
-#include "hw/arbator/arbator-urm.h"
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
@@ -111,9 +97,6 @@
 /* CVMX_MIO_BOOT_BIST_STAT: any set bit means "BIST FAILURE", so read 0.  The
  * firmware only fence-reads it and never consumes the value. */
 #define OCT_MIO_BOOT_BIST_STAT  0xf8ULL
-/* L2-as-RAM (CAR) window at phys 0x01000000: enabled while CAR is active and
- * disabled when the L2 returns to cache mode so DDR shows through. */
-#define OCTEON_L2CCAR_SIZE 0x100000u   /* 1MB = full CN61xx L2 (512 sets x16 assoc x128B) */
 static int oct_lmc_wlevel_idx(hwaddr pa)
 {
     if (pa < OCT_MIO_LMC0_WLEVEL_RANK0) { return -1; }
@@ -130,22 +113,6 @@ static int oct_lmc_rlevel_idx(hwaddr pa)
     return (int)((pa - OCT_MIO_LMC0_RLEVEL_RANK0) >> 3);
 }
 
-/* Rest of the CAR window: reads 0 (DDR is zero before training), writes drop. */
-static uint64_t oct_l2c_car_spill_read(void *opaque, hwaddr pa, unsigned size)
-{
-    return 0;
-}
-
-static void oct_l2c_car_spill_write(void *opaque, hwaddr pa,
-                                    uint64_t data, unsigned size)
-{
-}
-
-const MemoryRegionOps oct_l2c_car_spill_ops = {
-    .read  = oct_l2c_car_spill_read,
-    .write = oct_l2c_car_spill_write,
-    .endianness = DEVICE_NATIVE_ENDIAN,
-};
 static uint64_t oct_mio_read(void *opaque, hwaddr pa, unsigned size)
 {
     uint64_t val = 0;
@@ -342,7 +309,7 @@ static void oct_mio_write(void *opaque, hwaddr pa, uint64_t val, unsigned size)
             } else {
                 stl_be_p(buf, (uint32_t)val);
             }
-            physical_memory_write(0x10000000ULL + off, buf, size);
+            arbator_boot_write(0x10000000ULL + off, buf, size);
             octeon_soc.csr.boot_loc_adr += size;
         }
         return;

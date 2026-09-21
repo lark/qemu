@@ -5,23 +5,8 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/log.h"
-#include "qemu/error-report.h"
-#include "qemu/units.h"
 #include "qemu/timer.h"
-#include "hw/core/boards.h"
-#include "hw/core/irq.h"
-#include "hw/core/loader.h"
-#include "hw/core/sysbus.h"
-#include "system/address-spaces.h"
-#include "system/cpus.h"
 #include "system/memory.h"
-#include "system/physmem.h"
-#include "system/system.h"
-#include "target/mips/cpu.h"
-#include "target/mips/cpu-qom.h"
-#include "hw/arbator/arbator-boot.h"
-#include "hw/arbator/arbator-urm.h"
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
@@ -39,6 +24,10 @@
 #define OCT_PROBE_ID_DFM       0x1df0000000000ULL   /* CVMX_DPI_BIST_STATUS */
 #define OCT_PROBE_ID_BOOTFREQ  0x11f0000010580ULL   /* CVMX_PEXP_SLI_BIST_STATUS */
 
+/* Guest freebuf refill counter: a read > 0 means "refill that many pool0
+ * buffers".  Synthesized from the real pool0 depth (octeon-eth) so the driver
+ * replenishes exactly the deficit; an all-ones read would starve pool0. */
+#define OCT_RX_REFILL_CNT_PA  0x1f000000007fcULL
 
 static bool oct_catchall_identity(hwaddr pa)
 {
@@ -48,6 +37,10 @@ static bool oct_catchall_identity(hwaddr pa)
 
 static uint64_t oct_catchall_read(void *opaque, hwaddr pa, unsigned size)
 {
+    if (pa == OCT_RX_REFILL_CNT_PA) {
+        /* See OCT_RX_REFILL_CNT_PA (octeon-eth pool0 depth). */
+        return octeon_eth_rx_refill_cnt(octeon_soc.eth);
+    }
     if (oct_catchall_identity(pa)) {
         return 0;   /* BIST status: 0 = passed (firmware expects zero) */
     }

@@ -5,23 +5,7 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/log.h"
-#include "qemu/error-report.h"
-#include "qemu/units.h"
-#include "qemu/timer.h"
-#include "hw/core/boards.h"
-#include "hw/core/irq.h"
-#include "hw/core/loader.h"
-#include "hw/core/sysbus.h"
-#include "system/address-spaces.h"
-#include "system/cpus.h"
 #include "system/memory.h"
-#include "system/physmem.h"
-#include "system/system.h"
-#include "target/mips/cpu.h"
-#include "target/mips/cpu-qom.h"
-#include "hw/arbator/arbator-boot.h"
-#include "hw/arbator/arbator-urm.h"
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
@@ -135,6 +119,13 @@ static void oct_iobdma_write(void *opaque, hwaddr off, uint64_t val, unsigned si
     /* no_work response (cvmx_pow_tag_load_resp_t): bit63 MUST be set because
      * the kernel decodes it as `bltz`; bit0 serves the async decoder path. */
     uint64_t resp = 0x8000000000000001ULL;
+    /* Hand queued host RX work to the guest: grp<<48 | WQE phys. */
+    if (octeon_eth_pow_pending(octeon_soc.eth)) {
+        uint64_t wqe = octeon_eth_pow_pop(octeon_soc.eth);
+        if (wqe) {
+            resp = ((uint64_t)OCTEON_ETH_POW_RX_GRP << 48) | wqe;
+        }
+    }
     /* Deposit big-endian into the current core's slot (the region is
      * DEVICE_BIG_ENDIAN); a host-order store would clear bit63 and be
      * mis-decoded as a WQE pointer. */

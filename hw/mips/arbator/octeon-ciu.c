@@ -5,23 +5,11 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/log.h"
 #include "qemu/error-report.h"
-#include "qemu/units.h"
-#include "qemu/timer.h"
-#include "hw/core/boards.h"
-#include "hw/core/irq.h"
-#include "hw/core/loader.h"
-#include "hw/core/sysbus.h"
-#include "system/address-spaces.h"
 #include "system/cpus.h"
 #include "system/memory.h"
-#include "system/physmem.h"
-#include "system/system.h"
 #include "target/mips/cpu.h"
 #include "target/mips/cpu-qom.h"
-#include "hw/arbator/arbator-boot.h"
-#include "hw/arbator/arbator-urm.h"
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
@@ -31,17 +19,14 @@
 /* CIU CSR block (cvmx-csr-db): wdog 0x500, pp_poke 0x580, pp_rst 0x700,
  * pp_dbg 0x708, gstop 0x710, nmi 0x718, fuse 0x728, bist 0x730, soft_*; writes
  * are absorbed, reads return reset values. */
-#define OCTEON_CIU_BASE   0x0001070000000000ULL
-/* CN61xx CIU spans 0x0..0x7000 (EN0 W1S/W1C at 0x6200/0x2200).  FUSE bit i
- * marks physical core i present; 0 makes firmware think there are no cores. */
-#define OCTEON_CIU_SIZE   0x7000
+/* CN61xx CIU spans 0x0..0x7000.  FUSE bit i marks physical core i present;
+ * 0 makes firmware think there are no cores. */
 #define OCT_CIU_FUSE_OFF  0x728ULL
 
 /* Routing: MIO_UART0 is CIU line 34 (SUM0 bit 34); plat_irq_dispatch pushes CIU
  * lines 0..63 into octeon_irq_ip2_ciu, which reads per-core SUM0 at offset
  * 0x0 + core*16, so the core sees UART0 as IP2.  IP2 asserts only when
  * (pending & en0) != 0, matching the kernel's own AND. */
-#define CIU_EN0_W1S_OFF     0x6200
 /* Classic CIU EN0 (index 0): W1S set / W1C clear regs used by
  * octeon_irq_ciu_enable*; value is the SUM0 64-line mask (UART0 = bit 34). */
 #define CIU_EN0_OFF         0x200
@@ -80,6 +65,20 @@ void oct_ciu_set_uart0_line(void *opaque, int irq, int level)
     oct_ciu_update(0);
 }
 
+/* POW workq15 line: level-triggered into SUM0 bit 15; assert mirrors EN0 bit15
+ * so the (pending & en0) gate has a bit to test.  Line 32 is MBOX0, not POW. */
+void oct_ciu_set_pow_line(void *opaque, int irq, int level)
+{
+    uint64_t mask = (1ULL << 15);
+    if (level) {
+        octeon_soc.ciu.en0[0] |= mask;
+        octeon_soc.ciu.pending0[0] |= mask;
+    } else {
+        octeon_soc.ciu.en0[0] &= ~mask;
+        octeon_soc.ciu.pending0[0] &= ~mask;
+    }
+    oct_ciu_update(0);
+}
 
 /*
  * Each core indexes its own SUM0/EN0; current_cpu is the accessor, falling back

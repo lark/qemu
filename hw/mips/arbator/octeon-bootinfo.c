@@ -328,6 +328,8 @@ uint64_t arbator_octeon_populate_bootinfo(uint64_t kernel_high_phys,
         stq_be_p(ne + 0x08, cmdqueue_size);       /* block_size */
         memcpy(ne + 0x10, cmdqueue_name, sizeof(cmdqueue_name));
         arbator_boot_write(named_phys, ne, sizeof(ne));
+        /* The PKO driver reuses this block as its shared command buffer. */
+        octeon_eth_set_pko_cmd_base(octeon_soc.eth, cmdqueue_phys);
         info_report("Octeon: pre-register named block \"%s\" base=0x%" PRIx64
                     " size=0x%" PRIx64 " @table 0x%" PRIx64,
                     cmdqueue_name, cmdqueue_phys, cmdqueue_size, named_phys);

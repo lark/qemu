@@ -5,23 +5,7 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/log.h"
-#include "qemu/error-report.h"
-#include "qemu/units.h"
-#include "qemu/timer.h"
-#include "hw/core/boards.h"
-#include "hw/core/irq.h"
-#include "hw/core/loader.h"
-#include "hw/core/sysbus.h"
-#include "system/address-spaces.h"
-#include "system/cpus.h"
 #include "system/memory.h"
-#include "system/physmem.h"
-#include "system/system.h"
-#include "target/mips/cpu.h"
-#include "target/mips/cpu-qom.h"
-#include "hw/arbator/arbator-boot.h"
-#include "hw/arbator/arbator-urm.h"
 #include "arbator.h"
 #include "arbator-internal.h"
 #include "arbator-machine.h"
@@ -41,11 +25,9 @@
  * RTL8370M switch (SMI indirect protocol, forwarded to rtl8370m_smi_*) and
  * other addresses read 0xffff.
  */
-#define OCT_MIO_MDIO_SIZE  0x20ULL
 #define OCT_MIO_MDIO_MODE_    0x00ULL
 #define OCT_MIO_MDIO_DAT_     0x08ULL
 #define OCT_MIO_MDIO_STATUS_  0x10ULL
-#define OCT_MIO_MDIO_ALT_     0x18ULL
 
 /* Clause-22 read.  phy 25 is the Broadcom 8214FC the firmware polls; phy 8/9
  * are the M60 combo ports, reported link-down (BMSR bit2=0) so the firmware
@@ -134,12 +116,16 @@ static void oct_mdio_write(void *opaque, hwaddr off, uint64_t val,
         if (mode & (1ULL << 16)) {
             uint16_t d;
             if (phy == 0) {
-                d = 0;
+                /* reg25 returns the addressed switch register. */
+                d = rtl8370m_smi_read(&s->rtl, reg);
             } else {
                 d = oct_mdio_phy_read(phy, reg);
             }
             s->status = (1ULL << 16) | d;   /* valid, busy(17)=0, data */
         } else {
+            if (phy == 0) {
+                rtl8370m_smi_write(&s->rtl, reg, s->dat & 0xffff);
+            }
             s->status = 0;
         }
     }

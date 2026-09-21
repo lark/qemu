@@ -13,6 +13,8 @@
 #include "chardev/char.h"
 #include "hw/core/boards.h"
 #include "hw/core/sysbus.h"
+#include "hw/net/octeon_eth.h"
+#include "hw/net/rtl8370m.h"
 #include "system/memory.h"
 #include "target/mips/cpu.h"
 #include "arbator.h"
@@ -73,6 +75,7 @@ typedef struct OcteonUartHtx {
  * ------------------------------------------------------------------ */
 void oct_ciu_update(int core);
 void oct_ciu_set_uart0_line(void *opaque, int irq, int level);
+void oct_ciu_set_pow_line(void *opaque, int irq, int level);
 void oct_ddr_gate_open_fn(void);
 void octeon_install_exception_stub(void);
 void arbator_octeon_lay_low_bootinfo(void);
@@ -88,7 +91,6 @@ bool arbator_octeon_boot_kernel_from_flash(ArbatorMachineState *ams,
 
 extern const MemoryRegionOps oct_ciu_ops;
 extern const MemoryRegionOps oct_mio_ops;
-extern const MemoryRegionOps oct_l2c_car_spill_ops;
 extern const MemoryRegionOps oct_mdio_ops;
 extern const MemoryRegionOps oct_h3c_bootdesc_ops;
 extern const MemoryRegionOps oct_boot_global_ops;
@@ -117,6 +119,7 @@ typedef struct {
     uint64_t mode;    /* last written MODE */
     uint64_t dat;     /* last written DAT */
     uint64_t status;  /* bit17=busy, bit16=valid, [15:0]=data */
+    RTL8370MState rtl;
 } OcteonMdio;
 
 /* Subregion priorities on the system memory bus. */
@@ -130,6 +133,8 @@ typedef enum ArbatorRegionPrio {
 
 typedef struct OcteonSoCState {
     MIPSCPU *cpu;
+    /* NIC data plane (FPA/POW/PKO/RX + GMX/AGL); pow-irq -> CIU line 15. */
+    OcteonEthState *eth;
     OcteonCiuState ciu;
     OcteonMdio mdio[2];
 
@@ -139,7 +144,6 @@ typedef struct OcteonSoCState {
      * windows alias this buffer, relocated by MIO_BOOT_LOC_CFG. */
     MemoryRegion *bootloc_ram;
     MemoryRegion *l2c_car;
-    uint32_t l2c_car_size;
     MemoryRegion m60_sfp_table;
 
     bool ddr_gate_open;
