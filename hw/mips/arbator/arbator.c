@@ -214,9 +214,9 @@ static const ArbatorMipsPlatformDesc platform_h3c_mini_m60 = {
         .vendor         = "H3C",
         .model          = "MiniGR1B0 (MiniGR60)",
         .soc_type       = SOC_OCTEON_CN30XX,
-        /* Initial Octeon guess; firmware PRId probing later identifies the
-         * CN71xx family. */
-        .cpu_model      = "Octeon68XX",
+        /* Octeon71XX: Octeon68XX plus the CN71xx PRId family and the
+         * ULRI/CU2 capability bits the H3C firmware expects. */
+        .cpu_model      = "Octeon71XX",
         .cpu_freq_hz    = 800000000,
         .ram_size_mb    = 256,
         .flash_size_mb  = 16,
