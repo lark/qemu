@@ -27,6 +27,7 @@
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
 #include "qemu/error-report.h"
+#include "qemu/log.h"
 #include "qapi/error.h"
 #include "system/memory.h"
 #include "system/physmem.h"
@@ -51,7 +52,6 @@
 #define OCTEON_ETH_GMX0_PORT_STRIDE 0x400ULL
 #define OCTEON_ETH_GMX0_CFG_OFF    0x0ULL
 #define OCTEON_ETH_GMX0_RX_INT_OFF 0x8ULL
-#define OCTEON_ETH_GMX0_TX_INT_EN_OFF 0x40ULL
 #define OCTEON_ETH_GMX0_LINK_OFF   0x78ULL
 #define OCTEON_ETH_GMX0_PORTS      4
 
@@ -90,7 +90,7 @@ typedef struct OcteonEthBlock {
 /* Free-list ring capacity per FPA pool, far above the guest's true free-buffer
  * population so oct_fpa_free() never drops a genuine cvmx_fpa_free return (a
  * dropped free would strand a buffer the guest still believes is pooled). */
-#define FPA_STACK_DEPTH     8192
+#define FPA_STACK_DEPTH     (8192 * 8)
 
 /* Per-pool free-list: a ring of outstanding buffer phys, fed exclusively by
  * guest pushes (cvmx_fpa_free via the FPA1 DID store).  Buffers are
@@ -354,12 +354,6 @@ static void oct_fpa_free(OcteonEthState *s, OctFpaPool *fp, uint64_t phys)
     oct_net_flush_queued(s);
 }
 
-/* true when the pool has at least one buffer to hand out. */
-static inline bool oct_fpa_pool_avail(OctFpaPool *fp)
-{
-    return fp->count > 0;
-}
-
 /* NCB DID-space read: cvmx_fpa1_alloc() does an 8-byte load at offset 0 of the
  * pool's DID base -> pop a buffer.  Reads at any other offset are ignored. */
 static uint64_t oct_fpa_read(void *opaque, hwaddr off, unsigned size)
@@ -419,7 +413,7 @@ static void oct_pko_emit(OcteonEthState *s, int port, unsigned len,
     uint8_t frame[2048];
 
     if (total_bytes == 0 || total_bytes > sizeof(frame)) {
-        fprintf(stderr, "PKODY: drop frame on port %d: bad total_bytes=%u\n",
+        qemu_log_mask(LOG_GUEST_ERROR, "PKODY: drop frame on port %d: bad total_bytes=%u\n",
                 port, total_bytes);
         return;
     }
@@ -427,7 +421,7 @@ static void oct_pko_emit(OcteonEthState *s, int port, unsigned len,
     /* Transmit every PKO port to the single host NIC (agl data plane);
      * ports with no backend are dropped. */
     if (!s->agl_nic) {
-        fprintf(stderr, "PKODY: no host NIC wired; drop port %d\n", port);
+        qemu_log_mask(LOG_GUEST_ERROR, "PKODY: no host NIC wired; drop port %d\n", port);
         return;
     }
 
@@ -440,7 +434,7 @@ static void oct_pko_emit(OcteonEthState *s, int port, unsigned len,
         for (unsigned g = 0; g < segs && copy < total_bytes; g++) {
             uint8_t eb[8];
             if (buf_addr + (hwaddr)g * 8 + 8 > ram_size) {
-                fprintf(stderr, "PKODY: drop gather port %d list 0x%llx out of "
+                qemu_log_mask(LOG_GUEST_ERROR, "PKODY: drop gather port %d list 0x%llx out of "
                         "RAM\n", port, (unsigned long long)buf_addr);
                 return;
             }
@@ -453,7 +447,7 @@ static void oct_pko_emit(OcteonEthState *s, int port, unsigned len,
                 n = total_bytes - copy;
             }
             if (!eaddr || eaddr + n > ram_size) {
-                fprintf(stderr, "PKODY: drop gather port %d seg %u addr 0x%llx "
+                qemu_log_mask(LOG_GUEST_ERROR, "PKODY: drop gather port %d seg %u addr 0x%llx "
                         "size %u out of RAM\n",
                         port, g, (unsigned long long)eaddr, esize);
                 return;
@@ -462,14 +456,14 @@ static void oct_pko_emit(OcteonEthState *s, int port, unsigned len,
             copy += n;
         }
         if (copy != total_bytes) {
-            fprintf(stderr, "PKODY: drop frame port %d: gather copy %u != "
+            qemu_log_mask(LOG_GUEST_ERROR, "PKODY: drop frame port %d: gather copy %u != "
                     "total %u\n", port, copy, total_bytes);
             return;
         }
     } else {
         /* Linear skb: whole frame is one buffer of length total_bytes. */
         if (!buf_addr || buf_addr + total_bytes > ram_size) {
-            fprintf(stderr, "PKODY: drop frame on port %d: buf_addr 0x%llx "
+            qemu_log_mask(LOG_GUEST_ERROR, "PKODY: drop frame on port %d: buf_addr 0x%llx "
                     "out of RAM\n", port, (unsigned long long)buf_addr);
             return;
         }
@@ -478,7 +472,7 @@ static void oct_pko_emit(OcteonEthState *s, int port, unsigned len,
     {
         NetClientState *q = qemu_get_queue(s->agl_nic);
         if (!q || !q->peer) {
-            fprintf(stderr, "PKOTX: NIC queue/peer missing; drop\n");
+            qemu_log_mask(LOG_GUEST_ERROR, "PKOTX: NIC queue/peer missing; drop\n");
             return;
         }
         qemu_send_packet(q, frame, total_bytes);
@@ -540,7 +534,7 @@ static void oct_pko_doorbell_write(void *opaque, hwaddr off,
         uint64_t base_paddr = ((w1 >> 28) & 0x1ffffffffULL) << 7;
         uint64_t index = w1 & 0x1fff;
         if (base_paddr == 0) {
-            fprintf(stderr, "PKODY: port %d cmdq slot uninitialized "
+            qemu_log_mask(LOG_GUEST_ERROR, "PKODY: port %d cmdq slot uninitialized "
                     "(base=0); drop\n", port);
             return;
         }
@@ -618,17 +612,26 @@ static void oct_pko_doorbell_write(void *opaque, hwaddr off,
          * TX-complete is simply withheld and the guest reclaims the skb on its
          * next xmit. */
         if (skb && !oct_pow_full(s)) {
-            uint64_t wqe_phys = oct_fpa_alloc(&s->fpa_pool[0]);
-            if (wqe_phys) {
-                uint8_t wqe[128] = { 0 };
-                /* word2.software (n64 ABI bitfield, LSB-first) marks this WQE
-                 * as a TX-complete; word3 = the skb the driver must free. */
-                stq_be_p(wqe + 0x10, 1ULL << 15);
-                stq_be_p(wqe + 0x18, skb);
-                physical_memory_write(wqe_phys, wqe, sizeof(wqe));
-                oct_pow_push(s, wqe_phys);
-                oct_pow_irq_update(s);
-            }
+            /* Write the TX-complete into the driver's OWN staging WQE (the
+             * cvmx_fpa1_alloc(wqe_pool) buffer that the queue entry word2
+             * points at), exactly as real PKO overwrites and reuses it.  The
+             * guest NAPI pops this WQE and frees it back to pool1, so the TX
+             * consumes NO extra pool budget.  A second allocation would orphan
+             * the driver's staging WQE and drain pool1 1:1 with every TX,
+             * collapsing RX when the WQE pool empties. */
+            uint8_t wqe[128] = { 0 };
+            /* word2.software (n64 ABI bitfield, LSB-first) marks this WQE as a
+             * TX-complete; word3 = the skb the driver must free. */
+            stq_be_p(wqe + 0x10, 1ULL << 15);
+            stq_be_p(wqe + 0x18, skb);
+            physical_memory_write(staging, wqe, sizeof(wqe));
+            oct_pow_push(s, staging);
+            oct_pow_irq_update(s);
+        } else {
+            /* skb could not be recovered (staging garbage) or POW is full: the
+             * TX-complete WQE is withheld.  skb==0 is a hard no (guest would
+             * ADE); oct_pow_full() defers it (guest reclaims the skb on next
+             * xmit). */
         }
     }
 }
@@ -876,25 +879,12 @@ static uint64_t oct_pow_read(void *opaque, hwaddr off, unsigned size)
 
     uint64_t resp = 0x8000000000000001ULL;   /* no_work: bit63+bit0 set */
 
-    /* Only the real get-work read may drain the RX queue.  The kernel's inlined
-     * cvmx_pow_work_request_sync inserts the POW group into [36:39] of the DID
-     * offset, producing off = 0xf0000000000 + {0,4,8} for the sync get-work
-     * load this driver decodes with `bltz v0`.  EVERY other read into the POW
-     * XKPHYS window is a separate CSR, most notably the cvm_oct_napi_poll_38
-     * RMW `ld v1,0(v0)` at off=0x70000000000 (PIN 0x1670000000000): that
-     * result is dins'ed + OR'd with a bitmask and written back, it is NOT
-     * decoded as a WQE.  If we pop on that unrelated read, the queue drains
-     * here and the real get-work finds the queue empty and reports no_work ->
-     * the poll never reaches its work-processing point.  So gate the pop on
-     * the get-work group: get-work has the high nibble 0xf (off =
-     * 0xf0000000000+{0,4,8}), while the RMW CSR above has 0x7. */
+    /* Only get-work reads drain the RX queue: cvmx_pow_work_request_sync
+     * encodes the group in the DID offset (high nibble 0xf); other POW
+     * offsets are plain CSRs. */
     bool is_getwork = (((uint64_t)off >> 40) & 0xff) == 0xf;
 
-    /* The kernel's inlined cvmx_pow_work_request_sync decodes the response by
-     * sign bit: it does `bltz v0` (bit63) and treats the load as "no work"
-     * only when bit63 is SET.  If bit63 is clear it ORs the low bits with
-     * 0x80000.. and treats it as a valid WQE pointer, dereferencing garbage
-     * (ADE).  So the no_work response MUST set bit63 (not just bit0). */
+    /* The guest decodes the response by sign bit: bit63 set means no work. */
     if (is_getwork && oct_pow_pending(s)) {
         uint64_t wqe = oct_pow_pop(s);
         if (wqe) {
