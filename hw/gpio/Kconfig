@@ -42,3 +42,7 @@ config ALLWINNER_GPIO
 
 config ATH79_GPIO
     bool
+
+# EcoNet EN7523 GPIO controller (register latch; used by the LED module).
+config ECONET_GPIO
+    bool

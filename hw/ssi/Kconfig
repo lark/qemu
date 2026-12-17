@@ -53,3 +53,7 @@ config RTL_OTTO_SPI
 config OCTEON_SPI
     bool
     select SSI
+
+config ECONET_SPI
+    bool
+    select SSI

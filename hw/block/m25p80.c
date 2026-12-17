@@ -133,9 +133,6 @@ typedef struct FlashPartInfo {
     .flags = (_flags),\
     .die_cnt = _die_cnt
 
-#define JEDEC_NUMONYX 0x20
-#define JEDEC_WINBOND 0xEF
-#define JEDEC_SPANSION 0x01
 
 /* Numonyx (Micron) Configuration register macros */
 #define VCFG_DUMMY 0x1
@@ -288,6 +285,9 @@ static const FlashPartInfo known_devices[] = {
                    ER_4K | ER_32K, 2) },
     { INFO_STACKED("mt25qu02g", 0x20bb22, 0x1040, 64 << 10, 4096,
                    ER_4K | ER_32K, 2) },
+
+    /* XMC */
+    { INFO("xm25qh256c",  0x204019,      0,  64 << 10, 512, ER_4K | ER_32K) },
 
     /*
      * Spansion -- single (large) sector size only, at least

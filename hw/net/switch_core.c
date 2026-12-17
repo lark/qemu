@@ -1,16 +1,14 @@
 /*
  * Platform-independent Ethernet switch forwarding core
  *
- * See switch_core.h for a description.  The data plane implemented here was
- * extracted verbatim from the Atheros integrated switch (hw/net/ath79_eth.c)
- * so that the Realtek RTL9607C switch core can reuse the same forwarding
- * semantics instead of re-implementing them.
+ * See switch_core.h for a description.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qapi/error.h"
 #include "net/eth.h"
 #include "hw/net/switch_core.h"
 
@@ -40,7 +38,8 @@ static bool switch_core_port_can_tx(const SwitchCore *c, uint8_t i)
         return false;
     }
     return c->ports[i].nic && c->ports[i].enabled &&
-           c->ports[i].link_up && c->ports[i].stp_state == 4;
+           c->ports[i].link_up &&
+           c->ports[i].stp_state == SWITCH_CORE_STP_FORWARDING;
 }
 
 /* -----------------------------------------------------------------
@@ -143,7 +142,8 @@ static void switch_core_egress(SwitchCore *c, SwitchCorePort *port,
     }
 
     if (port->port_id == c->cpu_port_id) {
-        if (port->enabled && port->link_up && c->cpu_rx) {
+        if (port->enabled && port->link_up &&
+            port->stp_state == SWITCH_CORE_STP_FORWARDING && c->cpu_rx) {
             c->cpu_rx(c->cpu_rx_opaque, out, flen, src_port);
         }
     } else if (switch_core_port_can_tx(c, port->port_id)) {
@@ -188,6 +188,11 @@ void switch_core_forward(SwitchCore *c, uint8_t src_port,
     }
 
     members = switch_core_vlan_members(c, vid);
+    /* Port-matrix isolation: a programmed mask drops the destinations the
+     * ingress port is not allowed to reach. */
+    if (c->ports[src_port].fwd_mask) {
+        members &= c->ports[src_port].fwd_mask;
+    }
 
     /* Port-based VLAN forwarding: deliver the frame to every member port of
      * the frame's VLAN (except the source), tagging or stripping the 802.1Q
@@ -216,6 +221,9 @@ void switch_core_forward_ports(SwitchCore *c, uint16_t tx_portmask,
      * each without VLAN member lookup.  Tagged/untagged egress behaviour is
      * still applied per destination port (untagged access ports strip the
      * CPU's 802.1Q tag, tagged trunk ports keep it). */
+    if (c->ports[c->cpu_port_id].fwd_mask) {
+        tx_portmask &= c->ports[c->cpu_port_id].fwd_mask;
+    }
     for (i = 0; i < c->num_ports; i++) {
         if (i == c->cpu_port_id || !(tx_portmask & (1u << i))) {
             continue;
@@ -278,6 +286,22 @@ void switch_core_flush_vlans(SwitchCore *c)
     memset(c->vlan_tagged, 0, sizeof(c->vlan_tagged));
 }
 
+void switch_core_set_stp(SwitchCore *c, uint8_t port, uint8_t state)
+{
+    if (port >= c->num_ports) {
+        return;
+    }
+    c->ports[port].stp_state = state;
+}
+
+void switch_core_set_port_matrix(SwitchCore *c, uint8_t port, uint16_t mask)
+{
+    if (port >= c->num_ports) {
+        return;
+    }
+    c->ports[port].fwd_mask = mask;
+}
+
 /* -----------------------------------------------------------------
  * Receive callback from QEMU net backend (external port -> switch)
  * ----------------------------------------------------------------- */
@@ -304,6 +328,18 @@ static NetClientInfo switch_core_net_info = {
     .size    = sizeof(NICState),
     .receive = switch_core_nic_receive,
 };
+
+bool switch_core_bind_backend(SwitchCore *c, uint8_t port,
+                              NetClientState *nc, Error **errp)
+{
+    if (!c || port >= c->num_ports) {
+        error_setg(errp, "switch has no port %u", port);
+        return false;
+    }
+    c->ports[port].nic_conf.peers.ncs[0] = nc;
+    c->ports[port].nic_conf.peers.queues = 1;
+    return true;
+}
 
 void switch_core_create_port_nics(SwitchCore *c, const char *device_type,
                                   const char *name_fmt,

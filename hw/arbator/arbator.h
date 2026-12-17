@@ -42,6 +42,7 @@ typedef enum ArbatorSoCType {
     SOC_VENDOR_ATHEROS = 0x0001U << 16,
     SOC_VENDOR_REALTEK = 0x0002U << 16,
     SOC_VENDOR_OCTEON = 0x0003U << 16,
+    SOC_VENDOR_ECONET = 0x0004U << 16,
 
     /* Atheros / Qualcomm Atheros (low 16 bits = vendor SoC type) */
     SOC_AR9331 = SOC_VENDOR_ATHEROS | 30,
@@ -58,6 +59,9 @@ typedef enum ArbatorSoCType {
 
     /* Cavium OCTEON (MIPS64 embedded network SoC) */
     SOC_OCTEON_CN30XX = SOC_VENDOR_OCTEON | 0,
+
+    /* EcoNet (ARM) */
+    SOC_EN7523 = SOC_VENDOR_ECONET | 7523,
 } ArbatorSoCType;
 
 /* ===================================================================

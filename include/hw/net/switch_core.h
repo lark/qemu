@@ -20,6 +20,9 @@
 /* Maximum number of switch ports; VLAN port masks are 16 bits wide. */
 #define SWITCH_CORE_MAX_PORTS  16
 
+/* STP port state that allows forwarding (IEEE 802.1D "forwarding"). */
+#define SWITCH_CORE_STP_FORWARDING 4
+
 typedef struct SwitchCore SwitchCore;
 
 /* A single switch port: state needed for the forwarding decision plus the
@@ -40,6 +43,9 @@ typedef struct SwitchCorePort {
      * (non-VTU switches); ignored when vlan_tag_in_vtu is set. */
     bool     tagged;
     uint8_t  stp_state;     /* STP state, 4 = forwarding */
+    /* Egress ports this port may forward to ("port matrix" isolation).
+     * 0 means unrestricted, which is the reset value of every platform. */
+    uint16_t fwd_mask;
 
     uint64_t tx_bytes, rx_bytes;
     uint64_t tx_packets, rx_packets;
@@ -90,6 +96,14 @@ void switch_core_set_port(SwitchCore *c, uint8_t port, bool enabled,
 void switch_core_set_vlan(SwitchCore *c, uint16_t vid, uint16_t member,
                           uint16_t tagged);
 void switch_core_flush_vlans(SwitchCore *c);
+/* Set the STP state of one port; only SWITCH_CORE_STP_FORWARDING lets
+ * frames out of the port. */
+void switch_core_set_stp(SwitchCore *c, uint8_t port, uint8_t state);
+
+/* Restrict which ports @port may forward to.  mask is a set of switch port
+ * ids; 0 removes the restriction.  Frames are dropped when the destination
+ * is a member of the frame's VLAN but not of this mask. */
+void switch_core_set_port_matrix(SwitchCore *c, uint8_t port, uint16_t mask);
 
 /* Forward a frame received on src_port (a switch port id) to the other
  * ports according to VLAN/link/STP rules.  Used by both the external-port
@@ -108,6 +122,11 @@ void switch_core_forward_ports(SwitchCore *c, uint16_t tx_portmask,
  * NIC's opaque must be the corresponding SwitchCorePort. */
 ssize_t switch_core_nic_receive(NetClientState *nc, const uint8_t *buf,
                                 size_t size);
+
+/* Attach a host netdev backend to an external port before its NIC is
+ * created by switch_core_create_port_nics(). */
+bool switch_core_bind_backend(SwitchCore *c, uint8_t port,
+                              NetClientState *nc, Error **errp);
 
 /* Create NICs for every external port (all but cpu_port_id), skipping the
  * CPU port.  name_fmt is a printf-style format taking the port id. */

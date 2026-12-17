@@ -184,3 +184,7 @@ system_ss.add(when: 'CONFIG_AXIADO_CLK', if_true: files('axiado_clk.c'))
 
 # Qualcomm Hexagon DSP subsystems
 system_ss.add(when: 'CONFIG_QCOM_QDSP6SS_CLK', if_true: files('qcom-qdsp6ss-clk.c'))
+
+system_ss.add(when: 'CONFIG_ECONET_I2C', if_true: files('econet_i2c.c'))
+system_ss.add(when: 'CONFIG_ECONET_I2C_SLAVE', if_true: files('econet_i2c_slave.c'))
+system_ss.add(when: 'CONFIG_ECONET_CRYPTO', if_true: files('econet_crypto.c'))

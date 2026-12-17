@@ -2,9 +2,9 @@
  * Arbator Platform Framework: host network backend binding.
  *
  * Every arbator machine exposes one "portN" property per panel port.
- * This file resolves those strings into netdev backends and attaches
- * them to the board endpoints, either an external switch port or a
- * dedicated MAC wired straight to the CPU.
+ * This file creates (tap/user) or resolves netdev backends from those
+ * strings and attaches them to the board endpoints, either an external
+ * switch port or a dedicated MAC wired straight to the CPU.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -158,13 +158,7 @@ static bool arbator_net_endpoint_attach(const ArbatorNetEndpoint *ep,
 {
     switch (ep->kind) {
     case ARBATOR_NET_ENDPOINT_SWITCH:
-        if (!ep->core || ep->port >= ep->core->num_ports) {
-            error_setg(errp, "switch has no port %u", ep->port);
-            return false;
-        }
-        ep->core->ports[ep->port].nic_conf.peers.ncs[0] = nc;
-        ep->core->ports[ep->port].nic_conf.peers.queues = 1;
-        return true;
+        return switch_core_bind_backend(ep->core, ep->port, nc, errp);
 
     case ARBATOR_NET_ENDPOINT_DIRECT:
         return ep->attach(ep->opaque, nc, errp);

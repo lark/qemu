@@ -309,3 +309,16 @@ source macio/Kconfig
 
 config QCOM_QDSP6SS_CLK
     bool
+
+# EcoNet EN7523 I2C/SIF master register block and its register-file slaves.
+config ECONET_I2C
+    bool
+    select I2C
+
+config ECONET_I2C_SLAVE
+    bool
+    select I2C
+
+# EcoNet EN7523 EIP93 crypto register stub (no descriptor engine).
+config ECONET_CRYPTO
+    bool

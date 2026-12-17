@@ -1,0 +1,180 @@
+/*
+ * TP-Link TL-R5408PB-AC router board (EcoNet EN7562CT).
+ *
+ * The EN7562CT belongs to the EN7523 SoC family and is driven by the same
+ * vendor drivers, so the board is described as an EN7523 (SOC_EN7523); the
+ * switch and Ethernet blocks are modelled after the EN7523.
+ *
+ * Derived from the vendor board DTB with the following deliberate
+ * differences:
+ *  - 512 MiB of RAM instead of the vendor's 1 GiB;
+ *  - the ATF reserved region is dropped (no ATF is executed);
+ *  - the GIC ITS and all peripherals that QEMU does not model yet are
+ *    omitted;
+ *  - the CPUs are described as Cortex-A15, matching the QEMU CPU model;
+ *  - only the boot CPU is described: SMP is not modelled.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+/dts-v1/;
+
+/ {
+	compatible = "econet,en7523";
+	interrupt-parent = <&gic>;
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8 earlycon";
+		stdout-path = "/serial@1fbf0000";
+	};
+
+	psci {
+		compatible = "arm,psci-0.2";
+		method = "smc";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a15";
+			reg = <0>;
+			enable-method = "psci";
+			clock-frequency = <1000000000>;
+		};
+	};
+
+	gic: interrupt-controller@9000000 {
+		compatible = "arm,gic-v3";
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		reg = <0x09000000 0x10000>,
+		      <0x09080000 0x20000>;
+		interrupts = <1 9 4>;
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <1 13 4>,
+			     <1 14 4>,
+			     <1 11 4>,
+			     <1 10 4>;
+		clock-frequency = <25000000>;
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x20000000>;
+	};
+
+	rbus@1fa00000 {
+		compatible = "econet,ecnt-rbus";
+		reg = <0x1fa00000 0x1000>;
+	};
+
+	scu@1fb00000 {
+		compatible = "econet,ecnt-scu";
+		reg = <0x1fb00000 0x960>,
+		      <0x1fa20000 0x360>,
+		      <0x1fa2ff30 0x10>;
+		interrupts = <0 47 4>;
+	};
+
+	gpio@1fbf0200 {
+		compatible = "econet,ecnt-gpio";
+		reg = <0x1fbf0200 0x80>;
+	};
+
+	i2c@1fbf8000 {
+		compatible = "econet,ecnt-i2c";
+		reg = <0x1fbf8000 0x100>;
+	};
+
+	/*
+	 * Frame engine: only the MDIO window (0xf01c/0xfffc) and the MAC/IFC
+	 * setup registers are modelled; the DMA data path is not.
+	 */
+	frame_engine@1fb50000 {
+		compatible = "econet,ecnt-frame_engine";
+		reg = <0x1fb50000 0x2600>,
+		      <0x1fb54000 0x4000>,
+		      <0x1fb58000 0x8000>;
+		interrupts = <0 37 4>, <0 55 4>, <0 56 4>, <0 57 4>,
+			     <0 38 4>, <0 58 4>, <0 59 4>, <0 60 4>,
+			     <0 49 4>, <0 64 4>;
+	};
+
+	/*
+	 * Debug/mode register block.  fe_core selects the PSE page through
+	 * offset 0x74 at module init; the register is write-only.
+	 */
+	gdump@1fbf9000 {
+		compatible = "econet,ecnt-gdump";
+		reg = <0x1fbf9000 0x84>;
+	};
+
+	/* hsgmii_lan and crypto_k resolve their bases from these nodes. */
+	xsi@1fa60000 {
+		compatible = "econet,ecnt-xsi";
+		reg = <0x1fa60000 0x300>,
+		      <0x1fa70000 0x300>,
+		      <0x1fa71000 0x300>,
+		      <0x1fa80000 0x300>;
+	};
+
+	crypto_k@1fb70000 {
+		compatible = "econet,ecnt-crypto_k";
+		reg = <0x1fb70000 0x804>;
+		interrupts = <0 44 4>;
+	};
+
+	/*
+	 * USB 3.0 host controller.  The vendor glue driver looks up the PHY by
+	 * its exact path and then hands the first register window to the
+	 * generic xHCI platform driver.
+	 */
+	xhci@1fab0000 {
+		compatible = "econet,ecnt-xhci";
+		reg = <0x1fab0000 0x3e00>, <0x1fab3e00 0x100>;
+		interrupts = <0 33 4>;
+	};
+
+	usb_phy@1fad0000 {
+		compatible = "econet,ecnt-usb_phy";
+		reg = <0x1fad0000 0x1fff>;
+	};
+
+	/* PHY drivers select their instance from these board markers. */
+	rtk-8226b {
+		compatible = "econet,rtk-8226b-phy";
+		status = "ok";
+	};
+
+	rtk-8367sc {
+		compatible = "econet,rtk-8367sc-phy";
+		status = "ok";
+	};
+
+	serial@1fbf0000 {
+		compatible = "econet,ecnt-uart1";
+		reg = <0x1fbf0000 0x30>;
+		interrupts = <0 18 4>;
+	};
+
+	spi: spi@1fa10000 {
+		compatible = "econet,ecnt-spi_ctrl";
+		reg = <0x1fa10000 0x140>, <0x0 0x1000>;
+		interrupts = <0 51 4>;
+	};
+
+	snor {
+		compatible = "econet,ecnt-snor";
+		spi-controller = <&spi>;
+	};
+};

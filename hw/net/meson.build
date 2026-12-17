@@ -52,6 +52,7 @@ system_ss.add(when: 'CONFIG_SWITCH_CORE', if_true: files('switch_core.c'))
 system_ss.add(when: 'CONFIG_RTL8686_GMAC', if_true: files('rtl8686_gmac.c'))
 system_ss.add(when: 'CONFIG_RTL9607C_SWITCH', if_true: files('rtl9607c_switch.c'))
 system_ss.add(when: 'CONFIG_RTL8370M', if_true: files('rtl8370m.c'))
+system_ss.add(when: 'CONFIG_ECONET_SWITCH', if_true: files('econet_switch.c', 'econet_fe.c'))
 system_ss.add(when: 'CONFIG_OCTEON_ETH', if_true: files('octeon_eth.c'))
 
 if have_vhost_net

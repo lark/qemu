@@ -196,6 +196,14 @@ config RTL9607C_SWITCH
 config RTL8370M
     bool
 
+# EcoNet EN7523 frame-engine MDIO window with an RTL8367SC switch behind
+# it.  The switch register image reuses the RTL8370M framework; the P-bus
+# translation and the MDIO command/status registers live in the device.
+config ECONET_SWITCH
+    bool
+    select RTL8370M
+    select SWITCH_CORE
+
 # Octeon CN61xx GMX / PIP network CSR model.  Register windows for the
 # kernel cvm_oct / executive SGMII helpers: GMXX_PRTX_* block and GMX0.
 # Platform-agnostic: the platform MIO layer registers both windows via
